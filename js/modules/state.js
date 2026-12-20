@@ -130,6 +130,7 @@ export const state = {
   roomsCleared: 0,
   pendingDraft: null, // { dir, targetX, targetY, enterFromDir, newPlayerPos, options }
   doorCooldownTimer: 0, // Prevents immediate re-trigger after stepping back from a draft
+  doorStepAwayDirs: new Set(), // Doors player was already standing on when room cleared
   obstacles: [],
   roomDecor: [],
   roomInteractable: null, // Seal obelisk / weapon pedestal / forge altar / chapel fountain

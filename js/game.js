@@ -104,6 +104,7 @@ function initMapAndRun() {
   state.roomsCleared = 0;
   state.pendingDraft = null;
   state.doorCooldownTimer = 0;
+  state.doorStepAwayDirs.clear();
   state.equippedWeapon = "sword";
   state.activeBlessings = [];
   state.bossEntity = null;
@@ -1737,6 +1738,18 @@ function checkRoomCompletion() {
     room.cleared = true;
     state.roomsCleared++;
 
+    // Prevent killing an enemy next to a door from immediately yanking the player through it
+    state.doorCooldownTimer = Math.max(state.doorCooldownTimer, 0.65);
+    for (const dir of DIRS) {
+      const door = state.doors[dir];
+      if (!door) continue;
+      const ddx = state.player.position.x - door.position.x;
+      const ddz = state.player.position.z - door.position.z;
+      if (ddx * ddx + ddz * ddz < 2.4 * 2.4) {
+        state.doorStepAwayDirs.add(dir);
+      }
+    }
+
     if (room.type === "sanctum") {
       updateBossHud(null);
       victory();
@@ -1843,7 +1856,12 @@ function openDraftForDoor(dir, dx, dy, newPlayerPos) {
 
 function handleRoomTransitions() {
   const room = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
-  if (!room || state.isTransitioning || state.doorCooldownTimer > 0) {
+  if (
+    !room ||
+    state.isTransitioning ||
+    state.isAttacking ||
+    state.doorCooldownTimer > 0
+  ) {
     return;
   }
 
@@ -1903,7 +1921,21 @@ function handleRoomTransitions() {
 
     const ddx = state.player.position.x - door.position.x;
     const ddz = state.player.position.z - door.position.z;
-    if (ddx * ddx + ddz * ddz >= transitionDistanceSq) continue;
+    const distSq = ddx * ddx + ddz * ddz;
+
+    // Clear lockout once player steps clearly away OR deliberately dashes into that door
+    if (state.doorStepAwayDirs.has(cfg.dir)) {
+      const intentionalDashTowardDoor =
+        state.isDashing &&
+        state.dashDirection.x * cfg.dx + state.dashDirection.z * cfg.dy > 0.55;
+      if (distSq > 2.4 * 2.4 || intentionalDashTowardDoor) {
+        state.doorStepAwayDirs.delete(cfg.dir);
+      } else {
+        continue;
+      }
+    }
+
+    if (distSq >= transitionDistanceSq) continue;
 
     const status = state.map.getDoorStatus(
       state.currentRoom.x,
@@ -1965,6 +1997,7 @@ function moveRoom(dx, dy) {
   if (nextRoom) {
     state.currentRoom.x = newX;
     state.currentRoom.y = newY;
+    state.doorStepAwayDirs.clear();
     nextRoom.visited = true;
     clearEnemiesAndBullets();
     clearItems();
