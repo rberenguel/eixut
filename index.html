@@ -14,7 +14,7 @@
       rel="stylesheet"
     />
     <link rel="manifest" href="./manifest.json" />
-    <link rel="stylesheet" href="./css/style.css" />
+    <link rel="stylesheet" href="./css/style.css?v=0.5.1" />
   </head>
   <body>
     <div id="game-container">
@@ -118,7 +118,7 @@
       <!-- Start Screen with Map Size Selector -->
       <div id="startModal" class="overlay">
         <h1>EIXUT</h1>
-        <p id="hell">Draft the manor · Break the seals · Claim the Sanctum</p>
+        <p id="hell">Draft the abyss · Break the seals · Claim the Sanctum</p>
 
         <div class="map-size-selector" id="mapSizeSelector">
           <button class="size-btn" data-w="5" data-h="5">
@@ -160,11 +160,25 @@
         "imports": {}
       }
     </script>
-    <script type="module" src="./js/main.js"></script>
+    <script type="module" src="./js/main.js?v=0.5.1"></script>
 
     <script>
       if ("serviceWorker" in navigator) {
+        const isLocalDev =
+          window.location.hostname === "localhost" ||
+          window.location.hostname.startsWith("127.") ||
+          window.location.hostname.startsWith("192.");
+
         window.addEventListener("load", function () {
+          if (isLocalDev) {
+            navigator.serviceWorker.getRegistrations().then((regs) => {
+              regs.forEach((r) => r.unregister());
+            });
+            if (window.caches) {
+              caches.keys().then((keys) => keys.forEach((k) => caches.delete(k)));
+            }
+            return;
+          }
           navigator.serviceWorker.register("./sw.js").then(
             function (registration) {
               console.log(

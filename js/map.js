@@ -38,7 +38,7 @@ export class MapGenerator {
   }
 
   /**
-   * Initialize a Blue Prince-style manor grid:
+   * Initialize a draftable abyss grid:
    * - Entrance Hall at bottom-center (3 open doors: N, W, E)
    * - Locked Boss Sanctum at top-center (accessible from S, W, E once unsealed)
    * - All other cells start empty and are drafted tile-by-tile through doors!

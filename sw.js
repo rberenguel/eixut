@@ -1,11 +1,14 @@
-const CACHE_NAME = "eixut-cache-v0.4.1-rc";
+const CACHE_NAME = "eixut-cache-v0.5.1-rc";
 const urlsToCache = [
   "./css/style.css",
   "./icon.PNG",
   "./index.html",
   "./js/enemies/BaseEnemy.js",
+  "./js/enemies/BossEnemy.js",
   "./js/enemies/ConeEnemy.js",
+  "./js/enemies/ObeliskEnemy.js",
   "./js/enemies/SphereEnemy.js",
+  "./js/enemies/StalkerEnemy.js",
   "./js/game.js",
   "./js/main.js",
   "./js/map.js",
@@ -38,7 +41,7 @@ self.addEventListener("install", (event) => {
 
         for (const url of urlsToCache) {
           try {
-            await cache.add(url);
+            await cache.add(new Request(url, { cache: "reload" }));
           } catch (error) {
             console.error(`Failed to cache: ${url}`, error);
             // If one file fails, you might want the whole installation to fail.
@@ -66,7 +69,9 @@ self.addEventListener("fetch", (event) => {
 
   if (isLocal) {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match(event.request)),
+      fetch(event.request, { cache: "no-store" }).catch(() =>
+        caches.match(event.request),
+      ),
     );
     return;
   }

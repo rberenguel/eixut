@@ -2,6 +2,9 @@ import { state } from "./modules/state.js";
 import * as CONSTANTS from "./modules/constants.js";
 import { ConeEnemy } from "./enemies/ConeEnemy.js";
 import { SphereEnemy } from "./enemies/SphereEnemy.js";
+import { StalkerEnemy } from "./enemies/StalkerEnemy.js";
+import { ObeliskEnemy } from "./enemies/ObeliskEnemy.js";
+import { HollowWarden } from "./enemies/BossEnemy.js";
 import { Item } from "./modules/item.js";
 import {
   createPlayer,
@@ -165,6 +168,7 @@ function init() {
 
   createArena();
   createDoors();
+  createObstacles();
   updateDoors();
   createPlayer();
   initParticles();
@@ -1288,10 +1292,17 @@ export function processEnemyHit(
 }
 
 function spawnEnemiesForCurrentRoom() {
-  const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
-  if (room && !room.cleared) {
-    spawnEnemies(room.enemies);
+  const room = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
+  if (!room || room.cleared) return;
+
+  if (room.type === "sanctum") {
+    const boss = new HollowWarden(new THREE.Vector3(0, 0, -3.4));
+    state.enemies.push(boss);
+    showToast("THE HOLLOW WARDEN AWAKENS", 2800, "#ff2244");
+    return;
   }
+
+  spawnEnemies(room.enemies, room);
 }
 
 function spawnItemsForCurrentRoom() {
@@ -1936,17 +1947,17 @@ function clearItems() {
   state.items.length = 0;
 }
 
-function spawnEnemies(count) {
+function spawnEnemies(count, room = null) {
   if (state.enemies.length + count > CONSTANTS.MAX_ENEMIES) {
     count = CONSTANTS.MAX_ENEMIES - state.enemies.length;
   }
   if (count <= 0) return;
 
   const corners = [
-    { x: CONSTANTS.ARENA_WIDTH / 2 - 1.3, z: CONSTANTS.ARENA_DEPTH / 2 - 1.3 },
-    { x: -CONSTANTS.ARENA_WIDTH / 2 + 1.3, z: CONSTANTS.ARENA_DEPTH / 2 - 1.3 },
-    { x: -CONSTANTS.ARENA_WIDTH / 2 + 1.3, z: -CONSTANTS.ARENA_DEPTH / 2 + 1.3 },
-    { x: CONSTANTS.ARENA_WIDTH / 2 - 1.3, z: -CONSTANTS.ARENA_DEPTH / 2 + 1.3 },
+    { x: CONSTANTS.ARENA_WIDTH / 2 - 1.5, z: CONSTANTS.ARENA_DEPTH / 2 - 1.5 },
+    { x: -CONSTANTS.ARENA_WIDTH / 2 + 1.5, z: CONSTANTS.ARENA_DEPTH / 2 - 1.5 },
+    { x: -CONSTANTS.ARENA_WIDTH / 2 + 1.5, z: -CONSTANTS.ARENA_DEPTH / 2 + 1.5 },
+    { x: CONSTANTS.ARENA_WIDTH / 2 - 1.5, z: -CONSTANTS.ARENA_DEPTH / 2 + 1.5 },
   ];
 
   const playerPos = state.player.position;
@@ -1957,33 +1968,48 @@ function spawnEnemies(count) {
   });
 
   const spawnPoints = corners.slice(0, 2);
+  let obelisksInRoom = 0;
+
+  // Depth northward unlocks tougher mixes smoothly
+  const progressNorth =
+    1 - state.currentRoom.y / Math.max(1, state.mapHeight - 1);
 
   for (let i = 0; i < count; i++) {
     const spawnPoint = spawnPoints[i % spawnPoints.length];
     const jitterX = (Math.random() - 0.5) * 1.1;
     const jitterZ = (Math.random() - 0.5) * 1.1;
     const sx = Math.max(
-      -CONSTANTS.ARENA_WIDTH / 2 + 1.2,
-      Math.min(CONSTANTS.ARENA_WIDTH / 2 - 1.2, spawnPoint.x + jitterX),
+      -CONSTANTS.ARENA_WIDTH / 2 + 1.3,
+      Math.min(CONSTANTS.ARENA_WIDTH / 2 - 1.3, spawnPoint.x + jitterX),
     );
     const sz = Math.max(
-      -CONSTANTS.ARENA_DEPTH / 2 + 1.2,
-      Math.min(CONSTANTS.ARENA_DEPTH / 2 - 1.2, spawnPoint.z + jitterZ),
+      -CONSTANTS.ARENA_DEPTH / 2 + 1.3,
+      Math.min(CONSTANTS.ARENA_DEPTH / 2 - 1.3, spawnPoint.z + jitterZ),
     );
 
+    const roll = Math.random();
     if (
-      Math.random() < 0.4 &&
+      roll < 0.22 &&
+      obelisksInRoom < 1 &&
+      (progressNorth > 0.25 || (room && room.category === "gauntlet"))
+    ) {
+      const obPos = new THREE.Vector3(sx, 0, sz);
+      if (pointHitsObstacle(obPos, 0.9)) {
+        obPos.set(spawnPoint.x, 0, spawnPoint.z);
+      }
+      state.enemies.push(new ObeliskEnemy(obPos));
+      obelisksInRoom++;
+    } else if (roll < 0.52) {
+      state.enemies.push(new StalkerEnemy(new THREE.Vector3(sx, 0, sz)));
+    } else if (
+      roll < 0.76 &&
       state.sphereEnemyCount < CONSTANTS.MAX_SPHERE_ENEMIES
     ) {
-      const position = new THREE.Vector3(sx, 0, sz);
-      state.enemies.push(new SphereEnemy(position));
+      state.enemies.push(new SphereEnemy(new THREE.Vector3(sx, 0, sz)));
     } else {
-      const position = new THREE.Vector3(
-        sx,
-        CONSTANTS.CONE_ENEMY_HEIGHT / 2,
-        sz,
+      state.enemies.push(
+        new ConeEnemy(new THREE.Vector3(sx, CONSTANTS.CONE_ENEMY_HEIGHT / 2, sz)),
       );
-      state.enemies.push(new ConeEnemy(position));
     }
   }
 }
