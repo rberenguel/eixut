@@ -33,6 +33,7 @@ import {
 } from "./utils.js";
 import { createDashDust, spawnDashGhost } from "./particles.js";
 import { updateUI, flashEnergyBar } from "./ui.js";
+import { hasBlessing } from "./blessings.js";
 
 function getMoveDirection(deltaX, deltaY) {
   // World-fixed screen-to-XZ mapping: immune to diorama camera parallax or shake
@@ -88,6 +89,7 @@ function movePlayer(direction, originCoords = null) {
   state.dashPrevProgress = 0;
   state.dashDustSpawned = 0;
   state.dashGhostTimer = 0.025;
+  state.hitEnemiesInAttack = []; // Track Ghost Step dash-through hits cleanly
   state.dashRefineTimer = originCoords ? DASH_REFINE_WINDOW : 0;
   state.dashOriginCoords = originCoords
     ? { x: originCoords.x, y: originCoords.y }
@@ -119,8 +121,12 @@ function executeSwordAttack(direction, isHard) {
     }
   }
 
+  const hardCost = hasBlessing("swift_charge")
+    ? Math.max(25, ENERGY_COST_HARD_ATTACK - 15)
+    : ENERGY_COST_HARD_ATTACK;
+
   // Graceful fallback: if hard-attack was requested without enough energy, fall back to normal attack
-  if (isHard && state.playerEnergy < ENERGY_COST_HARD_ATTACK) {
+  if (isHard && state.playerEnergy < hardCost) {
     if (state.playerEnergy >= ENERGY_COST_ATTACK) {
       isHard = false;
     } else {
@@ -134,14 +140,15 @@ function executeSwordAttack(direction, isHard) {
     return true;
   }
 
-  const cost = isHard ? ENERGY_COST_HARD_ATTACK : ENERGY_COST_ATTACK;
+  const cost = isHard ? hardCost : ENERGY_COST_ATTACK;
   spendEnergy(cost);
 
   state.isHardAttack = isHard;
   state.isFirstSwordFrame = true;
-  state.currentAttackDamage = isHard
-    ? PLAYER_DAMAGE * HARD_ATTACK_DAMAGE_MULTIPLIER
-    : PLAYER_DAMAGE;
+  const dmgMult = hasBlessing("keen_edge") ? 1.35 : 1.0;
+  state.currentAttackDamage =
+    (isHard ? PLAYER_DAMAGE * HARD_ATTACK_DAMAGE_MULTIPLIER : PLAYER_DAMAGE) *
+    dmgMult;
   state.attackCooldownTimer = isHard
     ? ATTACK_COOLDOWN * HARD_ATTACK_COOLDOWN_MULTIPLIER
     : ATTACK_COOLDOWN;
@@ -278,7 +285,9 @@ function activateShield() {
 
   spendEnergy(ENERGY_COST_SHIELD);
   state.attackCooldownTimer = ATTACK_COOLDOWN;
-  state.shieldTimer = SHIELD_DURATION;
+  state.shieldTimer = hasBlessing("mirror_ward")
+    ? SHIELD_DURATION * 1.4
+    : SHIELD_DURATION;
   state.shield.visible = true;
   if (state.playerVisual) {
     state.playerVisual.scale.set(1.18, 0.88, 1.18);
@@ -429,7 +438,9 @@ function onSwipeEnd(e) {
   state.startCoords = null;
 
   const wasHolding = state.isHolding;
-  const isLongHold = holdDuration > LONG_HOLD_DURATION_MS / 1000;
+  const longHoldSec =
+    (LONG_HOLD_DURATION_MS / 1000) * (hasBlessing("swift_charge") ? 0.65 : 1.0);
+  const isLongHold = holdDuration > longHoldSec;
   const isNormalHold = holdDuration > HOLD_DURATION_MS / 1000 || wasHolding;
   const swipeThreshold = isNormalHold ? ATTACK_SWIPE_DELTA : SWIPE_DELTA;
   const isSwipe = dist > swipeThreshold;

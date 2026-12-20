@@ -1,4 +1,5 @@
 import { state } from "./state.js";
+import { hasBlessing } from "./blessings.js";
 import {
   PLAYER_RADIUS,
   DASH_DURATION,
@@ -182,7 +183,8 @@ export function startHardScreenShake(kickDirection = null) {
 }
 
 export function isPlayerDashInvulnerable() {
-  return state.isDashing && state.dashElapsed / DASH_DURATION <= DASH_IFRAME_RATIO;
+  const ratio = hasBlessing("ghost_step") ? 0.92 : DASH_IFRAME_RATIO;
+  return state.isDashing && state.dashElapsed / DASH_DURATION <= ratio;
 }
 
 export function canCancelDash() {

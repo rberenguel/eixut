@@ -9,7 +9,12 @@ import {
   setPlayerBodyColor,
   setPlayerEmissive,
 } from "./modules/player.js";
-import { createArena, createObstacles, createDoors } from "./modules/arena.js";
+import {
+  createArena,
+  createObstacles,
+  createDoors,
+  createInteractablePedestal,
+} from "./modules/arena.js";
 import {
   initParticles,
   updateSwordTrail,
@@ -33,8 +38,14 @@ import {
   showToast,
   showDraftModal,
   hideDraftModal,
+  showChoiceModal,
   hideChoiceModal,
 } from "./modules/ui.js";
+import {
+  hasBlessing,
+  addBlessing,
+  getBlessingOptions,
+} from "./modules/blessings.js";
 import { sound } from "./modules/audio.js";
 import { MapGenerator } from "./map.js";
 import { DIRS, DIR_DELTA, OPPOSITE_DIR } from "./modules/roomCatalog.js";
@@ -316,13 +327,13 @@ function updateBullets(deltaTime) {
         const dz = pos.z - enemy.mesh.position.z;
         if (dx * dx + dz * dz < hitRadius * hitRadius) {
           const hitDir = bullet.velocity.clone().normalize();
-          processEnemyHit(
-            enemy,
-            j,
-            CONSTANTS.PLAYER_DAMAGE,
-            hitDir,
-            bullet.isReflected,
-          );
+          let dmg = bullet.damage || CONSTANTS.PLAYER_DAMAGE;
+          if (bullet.isReflected && hasBlessing("mirror_ward")) {
+            dmg *= 2.0;
+          } else if (bullet.fromPlayer && hasBlessing("keen_edge")) {
+            dmg *= 1.35;
+          }
+          processEnemyHit(enemy, j, dmg, hitDir, bullet.isReflected || bullet.isHard);
           bullet.destroy();
           state.bullets.splice(i, 1);
           break;
@@ -396,12 +407,20 @@ function updateHoldStanceVisuals() {
   }
 
   const holdTime = performance.now() / 1000 - state.holdStartTime;
-  const useShotgun = state.hasShotgun && state.shotgunAmmo > 0;
+  const useShotgun =
+    state.equippedWeapon === "shotgun" ||
+    (state.hasShotgun && state.shotgunAmmo > 0);
   const normalCost = useShotgun
     ? CONSTANTS.ENERGY_COST_SHOTGUN
     : CONSTANTS.ENERGY_COST_ATTACK;
+  const hardCost = hasBlessing("swift_charge")
+    ? Math.max(25, CONSTANTS.ENERGY_COST_HARD_ATTACK - 15)
+    : CONSTANTS.ENERGY_COST_HARD_ATTACK;
+  const longHoldSec =
+    (CONSTANTS.LONG_HOLD_DURATION_MS / 1000) *
+    (hasBlessing("swift_charge") ? 0.65 : 1.0);
   const canAttack = state.playerEnergy >= normalCost;
-  const canHardAttack = state.playerEnergy >= CONSTANTS.ENERGY_COST_HARD_ATTACK;
+  const canHardAttack = state.playerEnergy >= hardCost;
 
   if (holdTime > CONSTANTS.HOLD_DURATION_MS / 1000) {
     if (!state.isHolding) {
@@ -412,11 +431,7 @@ function updateHoldStanceVisuals() {
     }
 
     // Enter hard charge only when energy actually supports it
-    if (
-      holdTime > CONSTANTS.LONG_HOLD_DURATION_MS / 1000 &&
-      canHardAttack &&
-      !state.isHardCharging
-    ) {
+    if (holdTime > longHoldSec && canHardAttack && !state.isHardCharging) {
       state.isHardCharging = true;
       sound.playChargeReady(true);
       if (state.playerVisual) {
@@ -736,8 +751,9 @@ function animate() {
         state.energyRegenDelayTimer - deltaTime,
       );
     } else {
+      const regenMult = hasBlessing("blood_rush") ? 1.3 : 1.0;
       state.playerEnergy = Math.min(
-        state.playerEnergy + CONSTANTS.ENERGY_REGEN_RATE * deltaTime,
+        state.playerEnergy + CONSTANTS.ENERGY_REGEN_RATE * regenMult * deltaTime,
         CONSTANTS.PLAYER_MAX_ENERGY,
       );
     }
@@ -813,6 +829,8 @@ function animate() {
     );
     state.items.forEach((item) => item.update(deltaTime));
     updateBullets(deltaTime);
+    updateRoomDecor(deltaTime);
+    updateRoomHazards(deltaTime);
     updateRoomInteractable(deltaTime);
 
     checkRoomCompletion();
@@ -857,6 +875,20 @@ function animate() {
         CONSTANTS.PLAYER_RADIUS,
       );
       const hitArenaWall = clampPlayerToArena();
+
+      // Ghost Step blessing: dashing through enemies zaps them for 7 damage!
+      if (hasBlessing("ghost_step")) {
+        for (let i = state.enemies.length - 1; i >= 0; i--) {
+          const enemy = state.enemies[i];
+          if (state.hitEnemiesInAttack.includes(enemy)) continue;
+          const dx = state.player.position.x - enemy.mesh.position.x;
+          const dz = state.player.position.z - enemy.mesh.position.z;
+          const hitR = CONSTANTS.PLAYER_RADIUS + enemy.radius + 0.35;
+          if (dx * dx + dz * dz < hitR * hitR) {
+            processEnemyHit(enemy, i, 7, state.dashDirection, false);
+          }
+        }
+      }
 
       if (blockedHeadOn || hitArenaWall) {
         stopDash(false);
@@ -1189,12 +1221,15 @@ export function processEnemyHit(
     state.enemiesKilled++;
 
     // Small stamina burst on kill keeps combat momentum crisp
+    const killBonus =
+      CONSTANTS.KILL_ENERGY_REWARD + (hasBlessing("blood_rush") ? 30 : 0);
     state.playerEnergy = Math.min(
       CONSTANTS.PLAYER_MAX_ENERGY,
-      state.playerEnergy + CONSTANTS.KILL_ENERGY_REWARD,
+      state.playerEnergy + killBonus,
     );
 
-    if (state.enemiesKilled % 10 === 0) {
+    const healEvery = hasBlessing("vampiric") ? 5 : 10;
+    if (state.enemiesKilled % healEvery === 0) {
       state.playerHealth = Math.min(
         state.playerHealth + 1,
         CONSTANTS.PLAYER_HEALTH + 2,
@@ -1298,6 +1333,114 @@ function handleItemCollisions() {
   }
 }
 
+function updateRoomDecor(deltaTime) {
+  if (!state.roomDecor || state.roomDecor.length === 0) return;
+  const now = performance.now() / 1000;
+  for (const obj of state.roomDecor) {
+    if (obj.userData.flame) {
+      const p = obj.userData.phase || 0;
+      const flicker = 0.85 + Math.sin(now * 11 + p) * 0.12 + Math.sin(now * 19 + p) * 0.08;
+      obj.userData.flame.scale.set(flicker, 1.0 + (flicker - 0.85) * 1.4, flicker);
+      obj.userData.flame.rotation.y += deltaTime * 2.5;
+      if (obj.userData.light) {
+        obj.userData.light.intensity = 0.75 + (flicker - 0.85) * 1.2;
+      }
+    }
+  }
+}
+
+function updateRoomHazards(deltaTime) {
+  if (!state.roomHazards || state.roomHazards.length === 0) return;
+
+  const IDLE_DUR = 2.1;
+  const WARN_DUR = 0.85;
+  const ACTIVE_DUR = 1.15;
+  const CYCLE = IDLE_DUR + WARN_DUR + ACTIVE_DUR;
+
+  for (const h of state.roomHazards) {
+    h.timer = (h.timer + deltaTime) % CYCLE;
+    if (h.damageTickTimer > 0) h.damageTickTimer -= deltaTime;
+
+    if (h.timer < IDLE_DUR) {
+      h.phase = "idle";
+      h.glowMat.color.setHex(0x280904);
+      h.glowMat.opacity = 0.7;
+      h.flamesGroup.visible = false;
+    } else if (h.timer < IDLE_DUR + WARN_DUR) {
+      h.phase = "warning";
+      const wt = (h.timer - IDLE_DUR) / WARN_DUR;
+      const pulse = 0.5 + 0.5 * Math.sin(wt * Math.PI * 6);
+      h.glowMat.color.setHex(pulse > 0.5 ? 0xff7722 : 0xaa2208);
+      h.glowMat.opacity = 0.85;
+      h.flamesGroup.visible = false;
+    } else {
+      h.phase = "active";
+      h.glowMat.color.setHex(0xffaa33);
+      h.glowMat.opacity = 1.0;
+      h.flamesGroup.visible = true;
+      h.flamesGroup.scale.y = 0.85 + Math.random() * 0.35;
+
+      // Active fire damages BOTH player (unless dash-invulnerable) AND enemies!
+      const inGrate = (pos) =>
+        Math.abs(pos.x - h.position.x) < h.halfSize &&
+        Math.abs(pos.z - h.position.z) < h.halfSize;
+
+      if (
+        inGrate(state.player.position) &&
+        !isPlayerDashInvulnerable() &&
+        state.playerInvincibilityTimer <= 0
+      ) {
+        state.playerHealth--;
+        state.playerInvincibilityTimer = CONSTANTS.PLAYER_INVINCIBILITY_DURATION;
+        setPlayerBodyColor(0x555555);
+        createPlayerHitExplosion(state.player.position);
+        triggerHitstop(CONSTANTS.HITSTOP_PLAYER_HIT);
+        startHardScreenShake();
+        sound.playPlayerHit();
+        state.arenaBorderFlashTimer = CONSTANTS.ARENA_BORDER_FLASH_DURATION;
+        updateUI();
+        if (state.playerHealth <= 0 && state.gameState === "playing") {
+          state.gameState = "playerDying";
+          state.gameOverTimer = CONSTANTS.PLAYER_DEATH_DURATION;
+          state.player.visible = false;
+          state.shield.visible = false;
+          createPlayerExplosion(state.player.position);
+        }
+      }
+
+      if (h.damageTickTimer <= 0) {
+        let hitAnyEnemy = false;
+        for (let i = state.enemies.length - 1; i >= 0; i--) {
+          const enemy = state.enemies[i];
+          if (inGrate(enemy.mesh.position)) {
+            const away = enemy.mesh.position.clone().sub(h.position);
+            away.y = 0;
+            processEnemyHit(enemy, i, 12, away, false);
+            hitAnyEnemy = true;
+          }
+        }
+        if (hitAnyEnemy) h.damageTickTimer = 0.45;
+      }
+    }
+  }
+}
+
+function consumePedestalVisual(inter) {
+  inter.used = true;
+  if (inter.crystal) {
+    inter.crystal.material.color.setHex(0x33333b);
+    inter.crystal.material.emissive.setHex(0x000000);
+    inter.crystal.scale.set(0.6, 0.6, 0.6);
+  }
+  if (inter.halo) {
+    inter.halo.material.opacity = 0;
+  }
+  if (inter.light) {
+    inter.mesh.remove(inter.light);
+    inter.light = null;
+  }
+}
+
 function updateRoomInteractable(deltaTime) {
   const inter = state.roomInteractable;
   if (!inter) return;
@@ -1305,27 +1448,22 @@ function updateRoomInteractable(deltaTime) {
 
   if (inter.crystal && !inter.used) {
     inter.crystal.rotation.y += deltaTime * 1.8;
-    inter.crystal.position.y = 1.45 + Math.sin(inter.time * 3.2) * 0.12;
+    inter.crystal.position.y = 1.42 + Math.sin(inter.time * 3.2) * 0.12;
+  }
+  if (inter.halo && !inter.used) {
+    const s = 0.96 + Math.sin(inter.time * 4.0) * 0.06;
+    inter.halo.scale.set(s, s, 1);
   }
 
   const room = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
-  if (!room || !room.cleared || inter.used) return;
+  if (!room || !room.cleared || inter.used || state.doorCooldownTimer > 0) return;
 
   const dx = state.player.position.x - inter.position.x;
   const dz = state.player.position.z - inter.position.z;
   if (dx * dx + dz * dz < 1.65 * 1.65) {
     if (inter.type === "seal") {
-      inter.used = true;
+      consumePedestalVisual(inter);
       room.sealBroken = true;
-      if (inter.crystal) {
-        inter.crystal.material.color.setHex(0x33333b);
-        inter.crystal.material.emissive.setHex(0x000000);
-        inter.crystal.scale.set(0.6, 0.6, 0.6);
-      }
-      if (inter.light) {
-        inter.mesh.remove(inter.light);
-        inter.light = null;
-      }
 
       state.sealsBroken++;
       const allBroken = state.sealsBroken >= state.sealsRequired;
@@ -1350,8 +1488,108 @@ function updateRoomInteractable(deltaTime) {
           "#ff3355",
         );
       }
+    } else if (inter.type === "chapel") {
+      consumePedestalVisual(inter);
+      room.rewardClaimed = true;
+      state.playerHealth = Math.min(state.playerHealth + 2, 5);
+      updatePlayerHealthColor();
+      createImpactFlare(new THREE.Vector3(inter.position.x, 1.2, inter.position.z));
+      sound.playPickup();
+      updateUI();
+      showToast("SANCTUARY HEALED +2 HEARTS", 2200, "#44ee88");
+    } else if (inter.type === "forge") {
+      const options = getBlessingOptions(2);
+      if (options.length === 0) {
+        consumePedestalVisual(inter);
+        room.rewardClaimed = true;
+        state.playerHealth = Math.min(state.playerHealth + 1, 5);
+        updatePlayerHealthColor();
+        sound.playPickup();
+        updateUI();
+        showToast("ALL BLESSINGS OWNED · +1 HEART", 2000, "#cc66ff");
+        return;
+      }
+
+      stopDash(false);
+      stopAttack();
+      state.gameState = "choosing";
+      sound.playDraftOpen();
+
+      showChoiceModal(
+        "BLOOD FORGE",
+        "CHOOSE A PERMANENT BLESSING",
+        options,
+        (picked) => {
+          addBlessing(picked);
+          consumePedestalVisual(inter);
+          room.rewardClaimed = true;
+          state.gameState = "playing";
+          state.lastFrameTime = performance.now() / 1000;
+          state.doorCooldownTimer = 0.4;
+          createImpactFlare(new THREE.Vector3(inter.position.x, 1.4, inter.position.z));
+          sound.playDraftSelect();
+          updateUI();
+          showToast(`BLESSING: ${picked.name}`, 2400, picked.color);
+        },
+        () => {
+          state.gameState = "playing";
+          state.lastFrameTime = performance.now() / 1000;
+          state.doorCooldownTimer = 0.8;
+        },
+      );
+    } else if (inter.type === "armory") {
+      openArmoryChoice(inter, room);
     }
   }
+}
+
+function openArmoryChoice(inter, room) {
+  stopDash(false);
+  stopAttack();
+  state.gameState = "choosing";
+  sound.playDraftOpen();
+
+  const weaponOptions = [
+    {
+      id: "sword",
+      name: "KNIGHT BLADE",
+      icon: "⚔",
+      color: "#00ccff",
+      badge: "BALANCED ARC",
+      description: "Crisp dash-lunge with wide bullet-reflecting slash.",
+    },
+    {
+      id: "shotgun",
+      name: "HELLFIRE SHOTGUN",
+      icon: "💥",
+      color: "#ffaa33",
+      badge: "3-PELLET BURST",
+      description: "Close-range scatter blast; heavy hold fires 5 high-impact shells.",
+    },
+  ].filter((w) => w.id !== state.equippedWeapon);
+
+  showChoiceModal(
+    "THE ARMORY",
+    `CURRENTLY EQUIPPED: ${state.equippedWeapon.toUpperCase()}`,
+    weaponOptions,
+    (picked) => {
+      state.equippedWeapon = picked.id;
+      consumePedestalVisual(inter);
+      room.rewardClaimed = true;
+      state.gameState = "playing";
+      state.lastFrameTime = performance.now() / 1000;
+      state.doorCooldownTimer = 0.4;
+      createImpactFlare(new THREE.Vector3(inter.position.x, 1.4, inter.position.z));
+      sound.playDraftSelect();
+      updateUI();
+      showToast(`EQUIPPED: ${picked.name}`, 2200, picked.color);
+    },
+    () => {
+      state.gameState = "playing";
+      state.lastFrameTime = performance.now() / 1000;
+      state.doorCooldownTimer = 0.8;
+    },
+  );
 }
 
 function checkRoomCompletion() {
@@ -1366,7 +1604,10 @@ function checkRoomCompletion() {
       return;
     }
 
-    if (room.grantsDiceCount > 0) {
+    if (room.category === "gauntlet" && !room.rewardClaimed) {
+      createInteractablePedestal("forge", false, 0, 0);
+      showToast("OSSUARY CLEARED · CLAIM YOUR BLESSING!", 2400, "#cc66ff");
+    } else if (room.grantsDiceCount > 0) {
       state.rerollDice += room.grantsDiceCount;
       showToast(`+${room.grantsDiceCount} REROLL DICE`, 1800, "#55ccff");
     } else if (room.grantsDie || state.roomsCleared % 2 === 0) {
@@ -1374,6 +1615,10 @@ function checkRoomCompletion() {
       showToast("CHAMBER CLEARED · +1 DIE", 1800, "#55ccff");
     } else if (room.category === "seal" && !room.sealBroken) {
       showToast("SHATTER THE CRIMSON SEAL!", 2000, "#ff3355");
+    } else if (room.category === "armory" && !room.rewardClaimed) {
+      showToast("ARMORY UNLOCKED · INSPECT PEDESTAL", 2000, "#ffaa33");
+    } else if (room.category === "forge" && !room.rewardClaimed) {
+      showToast("BLOOD FORGE READY · CLAIM BLESSING", 2000, "#cc66ff");
     }
 
     updateDoors();
