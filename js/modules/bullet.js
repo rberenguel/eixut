@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { BULLET_SIZE, BULLET_SPEED, PLAYER_SIZE } from "./constants.js";
+import { BULLET_SIZE, BULLET_SPEED, PLAYER_SIZE, PLAYER_DAMAGE } from "./constants.js";
 
 export class Bullet {
   constructor(
@@ -7,22 +7,38 @@ export class Bullet {
     targetPosition,
     maxDistance = Infinity,
     fromPlayer = false,
+    options = {},
   ) {
     this.isReflected = false;
     this.origin = startPosition.clone();
     this.maxDistance = maxDistance;
     this.fromPlayer = fromPlayer;
-    const direction = targetPosition.clone().sub(startPosition).normalize();
+    this.damage = options.damage ?? PLAYER_DAMAGE;
+    this.isHard = Boolean(options.isHard);
+
+    const direction = targetPosition.clone().sub(startPosition);
+    direction.y = 0;
+    if (direction.lengthSq() > 0.0001) {
+      direction.normalize();
+    } else {
+      direction.set(0, 0, 1);
+    }
+
+    const sizeMult = options.sizeMultiplier || 1.0;
     const geometry = new THREE.CylinderGeometry(
-      BULLET_SIZE / 2,
-      BULLET_SIZE / 2,
-      BULLET_SIZE * 2,
+      (BULLET_SIZE / 2) * sizeMult,
+      (BULLET_SIZE / 2) * sizeMult,
+      BULLET_SIZE * 2.2 * sizeMult,
       8,
     );
-    const bulletColor = fromPlayer ? 0x00aaff : 0xff0000;
+    const bulletColor =
+      options.color !== undefined
+        ? options.color
+        : fromPlayer
+          ? 0x00ccff
+          : 0xff2233;
     const material = new THREE.MeshBasicMaterial({
       color: bulletColor,
-      emissive: bulletColor,
     });
     this.mesh = new THREE.Mesh(geometry, material);
 
@@ -43,6 +59,7 @@ export class Bullet {
       direction.z * BULLET_SPEED,
     );
   }
+
   destroy() {
     state.scene.remove(this.mesh);
   }

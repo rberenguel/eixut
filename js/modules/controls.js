@@ -34,6 +34,7 @@ import {
 import { createDashDust, spawnDashGhost } from "./particles.js";
 import { updateUI, flashEnergyBar } from "./ui.js";
 import { hasBlessing } from "./blessings.js";
+import { getWeapon } from "./weapons.js";
 
 function getMoveDirection(deltaX, deltaY) {
   // World-fixed screen-to-XZ mapping: immune to diorama camera parallax or shake
@@ -108,7 +109,18 @@ function movePlayer(direction, originCoords = null) {
   return true;
 }
 
-function executeSwordAttack(direction, isHard) {
+function executeWeaponAttack(direction, isHard) {
+  const weapon = getWeapon(state.equippedWeapon);
+  if (weapon.kind === "shotgun") {
+    return executeShotgunAttack(direction, isHard, weapon);
+  }
+  if (weapon.kind === "chakram") {
+    return executeChakramAttack(direction, isHard, weapon);
+  }
+  return executeSwordAttack(direction, isHard, weapon);
+}
+
+function executeSwordAttack(direction, isHard, weapon = getWeapon("sword")) {
   if (state.isTransitioning) return false;
   if (state.isAttacking || state.attackCooldownTimer > 0) {
     return false;
@@ -121,34 +133,35 @@ function executeSwordAttack(direction, isHard) {
     }
   }
 
+  const baseHardCost = weapon.hardCost || ENERGY_COST_HARD_ATTACK;
+  const normalCost = weapon.normalCost || ENERGY_COST_ATTACK;
   const hardCost = hasBlessing("swift_charge")
-    ? Math.max(25, ENERGY_COST_HARD_ATTACK - 15)
-    : ENERGY_COST_HARD_ATTACK;
+    ? Math.max(normalCost, baseHardCost - 15)
+    : baseHardCost;
 
   // Graceful fallback: if hard-attack was requested without enough energy, fall back to normal attack
   if (isHard && state.playerEnergy < hardCost) {
-    if (state.playerEnergy >= ENERGY_COST_ATTACK) {
+    if (state.playerEnergy >= normalCost) {
       isHard = false;
     } else {
       sound.playNoEnergy();
       flashEnergyBar();
-      return true; // Consumed (don't keep retrying in buffer)
+      return true;
     }
-  } else if (!isHard && state.playerEnergy < ENERGY_COST_ATTACK) {
+  } else if (!isHard && state.playerEnergy < normalCost) {
     sound.playNoEnergy();
     flashEnergyBar();
     return true;
   }
 
-  const cost = isHard ? hardCost : ENERGY_COST_ATTACK;
+  const cost = isHard ? hardCost : normalCost;
   spendEnergy(cost);
 
   state.isHardAttack = isHard;
   state.isFirstSwordFrame = true;
   const dmgMult = hasBlessing("keen_edge") ? 1.35 : 1.0;
-  state.currentAttackDamage =
-    (isHard ? PLAYER_DAMAGE * HARD_ATTACK_DAMAGE_MULTIPLIER : PLAYER_DAMAGE) *
-    dmgMult;
+  const baseDmg = isHard ? weapon.hardDamage : weapon.normalDamage;
+  state.currentAttackDamage = baseDmg * dmgMult;
   state.attackCooldownTimer = isHard
     ? ATTACK_COOLDOWN * HARD_ATTACK_COOLDOWN_MULTIPLIER
     : ATTACK_COOLDOWN;
@@ -169,20 +182,27 @@ function executeSwordAttack(direction, isHard) {
   state.player.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
   state.targetQuaternion.copy(state.player.quaternion);
 
-  // Configure blade color, start angle & size for normal vs hard attack
-  const bladeColor = isHard ? 0xff44cc : 0x00ccff;
-  const bladeScale = isHard ? HARD_ATTACK_SCALE_MULTIPLIER : 1.0;
+  // Configure blade color, start angle & size for weapon + normal vs hard
+  const bladeColor = isHard ? weapon.hardColorHex : weapon.colorHex;
+  const bladeScale = isHard ? weapon.hardBladeScale : weapon.bladeScale;
+  const startAngle = isHard ? weapon.hardStartAngle : weapon.startAngle;
   state.sword.material.color.setHex(bladeColor);
-  state.swordPivot.rotation.y = SWORD_START_ANGLE;
-  state.swordPivot.scale.set(bladeScale, bladeScale, bladeScale);
+  state.swordPivot.rotation.y = startAngle;
+
+  if (weapon.style === "thrust") {
+    // Narrow elongated spear thrust
+    state.swordPivot.scale.set(0.75, 0.85, bladeScale);
+  } else {
+    state.swordPivot.scale.set(bladeScale, bladeScale, bladeScale);
+  }
+
   state.sword.visible = true;
   if (state.swordSlashArc) {
     state.swordSlashArc.material.color.setHex(bladeColor);
     state.swordSlashArc.material.opacity = isHard ? 0.55 : 0.4;
-    state.swordSlashArc.visible = true;
+    state.swordSlashArc.visible = weapon.style !== "thrust";
   }
 
-  // Explosive lunge posture + dust + sound (no random camera jitter on empty swing)
   if (state.playerVisual) {
     state.playerVisual.scale.set(0.84, 0.86, 1.32);
   }
@@ -194,7 +214,7 @@ function executeSwordAttack(direction, isHard) {
   return true;
 }
 
-function startPlayerShotgunAttack(direction) {
+function executeShotgunAttack(direction, isHard, weapon = getWeapon("shotgun")) {
   if (state.isTransitioning) return false;
   if (state.isAttacking || state.attackCooldownTimer > 0) {
     return false;
@@ -206,61 +226,149 @@ function startPlayerShotgunAttack(direction) {
       return false;
     }
   }
-  if (!state.hasShotgun || state.shotgunAmmo <= 0) {
-    return executeSwordAttack(direction, false);
-  }
-  if (state.playerEnergy < ENERGY_COST_SHOTGUN) {
+
+  const baseHardCost = weapon.hardCost || 55;
+  const normalCost = weapon.normalCost || ENERGY_COST_SHOTGUN;
+  const hardCost = hasBlessing("swift_charge")
+    ? Math.max(normalCost, baseHardCost - 15)
+    : baseHardCost;
+
+  if (isHard && state.playerEnergy < hardCost) {
+    if (state.playerEnergy >= normalCost) {
+      isHard = false;
+    } else {
+      sound.playNoEnergy();
+      flashEnergyBar();
+      return true;
+    }
+  } else if (!isHard && state.playerEnergy < normalCost) {
     sound.playNoEnergy();
     flashEnergyBar();
     return true;
   }
 
-  spendEnergy(ENERGY_COST_SHOTGUN);
-  state.shotgunAmmo--;
-  if (state.shotgunAmmo <= 0) {
-    state.hasShotgun = false;
-  }
-  updateUI();
-  state.attackCooldownTimer = ATTACK_COOLDOWN;
+  spendEnergy(isHard ? hardCost : normalCost);
+  state.attackCooldownTimer = 0.14;
 
   const angle = Math.atan2(direction.x, direction.z);
   state.player.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
   state.targetQuaternion.copy(state.player.quaternion);
 
-  const spreadAngle = Math.PI / 14;
-  const leftDirection = direction
-    .clone()
-    .applyAxisAngle(new THREE.Vector3(0, 1, 0), spreadAngle);
-  const rightDirection = direction
-    .clone()
-    .applyAxisAngle(new THREE.Vector3(0, 1, 0), -spreadAngle);
-
+  const pellets = isHard ? 5 : 3;
+  const spreadStep = isHard ? Math.PI / 18 : Math.PI / 15;
+  const maxDist = isHard ? weapon.hardAimRange : weapon.aimRange;
+  const pelletDmg = isHard ? weapon.hardDamage : weapon.normalDamage;
+  const pelletColor = isHard ? weapon.hardColorHex : weapon.colorHex;
   const startPosition = state.player.position;
-  const targetPosition = startPosition.clone().add(direction);
-  const leftTargetPosition = startPosition.clone().add(leftDirection);
-  const rightTargetPosition = startPosition.clone().add(rightDirection);
 
-  const b = (target) => {
-    const bullet = new Bullet(startPosition, target, SHOTGUN_DISTANCE, true);
-    bullet.velocity.multiplyScalar(SHOTGUN_SPEED_MULTIPLIER);
-    return bullet;
-  };
-  state.bullets.push(b(targetPosition));
-  state.bullets.push(b(leftTargetPosition));
-  state.bullets.push(b(rightTargetPosition));
+  const half = (pellets - 1) / 2;
+  for (let i = 0; i < pellets; i++) {
+    const offsetAngle = (i - half) * spreadStep;
+    const dir = direction
+      .clone()
+      .applyAxisAngle(new THREE.Vector3(0, 1, 0), offsetAngle);
+    const target = startPosition.clone().add(dir);
+    const bullet = new Bullet(startPosition, target, maxDist, true, {
+      damage: pelletDmg,
+      isHard,
+      color: pelletColor,
+      sizeMultiplier: isHard ? 1.25 : 1.0,
+    });
+    bullet.velocity.multiplyScalar(SHOTGUN_SPEED_MULTIPLIER * (isHard ? 1.15 : 1.0));
+    state.bullets.push(bullet);
+  }
 
-  // Recoil feel
+  // Tactile backward recoil glide + shake + boom
+  const recoilDir = direction.clone().negate();
+  state.playerResidualVelocity.copy(recoilDir).multiplyScalar(isHard ? 7.0 : 4.5);
   if (state.playerVisual) {
     state.playerVisual.scale.set(1.22, 0.88, 0.78);
   }
-  const recoilDir = direction.clone().negate();
-  startScreenShake(SCREEN_SHAKE_INTENSITY * 1.25, 0.12, recoilDir);
+  startScreenShake(
+    SCREEN_SHAKE_INTENSITY * (isHard ? 1.7 : 1.1),
+    isHard ? 0.15 : 0.1,
+    recoilDir,
+  );
   sound.playShotgun();
 
+  state.shotgunStick.material.color.setHex(pelletColor);
   state.shotgunStick.visible = true;
   setTimeout(() => {
     state.shotgunStick.visible = false;
   }, 110);
+  return true;
+}
+
+function executeChakramAttack(direction, isHard, weapon = getWeapon("chakram")) {
+  if (state.isTransitioning) return false;
+  if (state.isAttacking || state.attackCooldownTimer > 0) return false;
+  if (state.chakramProjectile) return false; // Wait for active chakram to return
+  if (state.isDashing) {
+    if (canCancelDash()) {
+      cancelDashForChain();
+    } else {
+      return false;
+    }
+  }
+
+  const baseHardCost = weapon.hardCost || 50;
+  const normalCost = weapon.normalCost || 24;
+  const hardCost = hasBlessing("swift_charge")
+    ? Math.max(normalCost, baseHardCost - 15)
+    : baseHardCost;
+
+  if (isHard && state.playerEnergy < hardCost) {
+    if (state.playerEnergy >= normalCost) {
+      isHard = false;
+    } else {
+      sound.playNoEnergy();
+      flashEnergyBar();
+      return true;
+    }
+  } else if (!isHard && state.playerEnergy < normalCost) {
+    sound.playNoEnergy();
+    flashEnergyBar();
+    return true;
+  }
+
+  spendEnergy(isHard ? hardCost : normalCost);
+  state.attackCooldownTimer = 0.1;
+
+  const angle = Math.atan2(direction.x, direction.z);
+  state.player.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+  state.targetQuaternion.copy(state.player.quaternion);
+
+  const radius = isHard ? 0.68 : 0.48;
+  const colorHex = isHard ? weapon.hardColorHex : weapon.colorHex;
+  const ringGeo = new THREE.TorusGeometry(radius, 0.08, 8, 20);
+  const ringMat = new THREE.MeshBasicMaterial({ color: colorHex });
+  const mesh = new THREE.Mesh(ringGeo, ringMat);
+  mesh.rotation.x = Math.PI / 2;
+  mesh.position.set(state.player.position.x, 0.55, state.player.position.z);
+
+  const light = new THREE.PointLight(colorHex, 1.4, 6);
+  mesh.add(light);
+  state.scene.add(mesh);
+
+  const dmgMult = hasBlessing("keen_edge") ? 1.35 : 1.0;
+  state.chakramProjectile = {
+    mesh,
+    direction: direction.clone().normalize(),
+    origin: state.player.position.clone(),
+    maxRange: isHard ? weapon.hardAimRange : weapon.aimRange,
+    speed: isHard ? 19.5 : 17.5,
+    radius,
+    damage: (isHard ? weapon.hardDamage : weapon.normalDamage) * dmgMult,
+    isHard,
+    phase: "out", // 'out' -> 'hang' -> 'return'
+    hangTimer: 0.12,
+    hitOut: [],
+    hitReturn: [],
+    lifeTimer: 2.2,
+  };
+
+  state.playerResidualVelocity.copy(direction).multiplyScalar(3.0);
+  sound.playSlash(isHard);
   return true;
 }
 
@@ -301,11 +409,9 @@ function executeAction(action) {
     case "dash":
       return movePlayer(action.direction, action.originCoords || null);
     case "attack":
-      return executeSwordAttack(action.direction, false);
+      return executeWeaponAttack(action.direction, false);
     case "hardAttack":
-      return executeSwordAttack(action.direction, true);
-    case "shotgun":
-      return startPlayerShotgunAttack(action.direction);
+      return executeWeaponAttack(action.direction, true);
     case "shield":
       return activateShield();
     default:
@@ -456,11 +562,7 @@ function onSwipeEnd(e) {
       requestAction("hardAttack", moveDir);
     } else if (isNormalHold) {
       log(`END atk h=${holdDuration.toFixed(2)} d=${dist.toFixed(0)}`);
-      if (state.hasShotgun && state.shotgunAmmo > 0) {
-        requestAction("shotgun", moveDir);
-      } else {
-        requestAction("attack", moveDir);
-      }
+      requestAction("attack", moveDir);
     } else {
       log(`END short-dash h=${holdDuration.toFixed(2)} d=${dist.toFixed(0)}`);
       requestAction("dash", moveDir);

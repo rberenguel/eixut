@@ -23,6 +23,7 @@ const urlsToCache = [
   "./js/modules/textureGenerator.js",
   "./js/modules/ui.js",
   "./js/modules/utils.js",
+  "./js/modules/weapons.js",
   "./libs/three.min.js",
   "./manifest.json",
 ];

@@ -46,6 +46,7 @@ import {
   addBlessing,
   getBlessingOptions,
 } from "./modules/blessings.js";
+import { getWeapon, getArmoryWeaponOptions } from "./modules/weapons.js";
 import { sound } from "./modules/audio.js";
 import { MapGenerator } from "./map.js";
 import { DIRS, DIR_DELTA, OPPOSITE_DIR } from "./modules/roomCatalog.js";
@@ -407,15 +408,12 @@ function updateHoldStanceVisuals() {
   }
 
   const holdTime = performance.now() / 1000 - state.holdStartTime;
-  const useShotgun =
-    state.equippedWeapon === "shotgun" ||
-    (state.hasShotgun && state.shotgunAmmo > 0);
-  const normalCost = useShotgun
-    ? CONSTANTS.ENERGY_COST_SHOTGUN
-    : CONSTANTS.ENERGY_COST_ATTACK;
+  const weapon = getWeapon(state.equippedWeapon);
+  const normalCost = weapon.normalCost || CONSTANTS.ENERGY_COST_ATTACK;
+  const baseHardCost = weapon.hardCost || CONSTANTS.ENERGY_COST_HARD_ATTACK;
   const hardCost = hasBlessing("swift_charge")
-    ? Math.max(25, CONSTANTS.ENERGY_COST_HARD_ATTACK - 15)
-    : CONSTANTS.ENERGY_COST_HARD_ATTACK;
+    ? Math.max(normalCost, baseHardCost - 15)
+    : baseHardCost;
   const longHoldSec =
     (CONSTANTS.LONG_HOLD_DURATION_MS / 1000) *
     (hasBlessing("swift_charge") ? 0.65 : 1.0);
@@ -444,9 +442,9 @@ function updateHoldStanceVisuals() {
     // Live color updates as stamina regenerates during hold
     let stanceColor = 0xff5500; // Low energy orange
     if (state.isHardCharging) {
-      stanceColor = 0xff44cc;
+      stanceColor = weapon.hardColorHex || 0xff44cc;
     } else if (canAttack) {
-      stanceColor = useShotgun ? 0xffaa33 : 0x00ccff;
+      stanceColor = weapon.colorHex || 0x00ccff;
     }
 
     if (state.playerInvincibilityTimer <= 0) {
@@ -471,9 +469,9 @@ function updateHoldStanceVisuals() {
       state.player.quaternion.slerp(state.targetQuaternion, 0.35);
 
       const rangeLen =
-        useShotgun && !state.isHardCharging
-          ? CONSTANTS.SHOTGUN_DISTANCE
-          : CONSTANTS.ATTACK_DISTANCE;
+        state.isHardCharging && weapon.hardAimRange
+          ? weapon.hardAimRange
+          : weapon.aimRange || CONSTANTS.ATTACK_DISTANCE;
       const scaleRatio = rangeLen / CONSTANTS.ATTACK_DISTANCE;
       state.aimIndicator.position.set(
         state.player.position.x,
@@ -829,6 +827,7 @@ function animate() {
     );
     state.items.forEach((item) => item.update(deltaTime));
     updateBullets(deltaTime);
+    updateChakram(deltaTime);
     updateRoomDecor(deltaTime);
     updateRoomHazards(deltaTime);
     updateRoomInteractable(deltaTime);
@@ -900,22 +899,31 @@ function animate() {
       }
     }
 
-    // === SYNCED ATTACK LUNGE + SWORD ARC ===
+    // === SYNCED WEAPON LUNGE + ARC ===
     if (state.isAttacking) {
+      const activeWeapon = getWeapon(state.equippedWeapon);
+      const lungeDist = state.isHardAttack
+        ? activeWeapon.hardLungeDistance || CONSTANTS.ATTACK_DISTANCE
+        : activeWeapon.lungeDistance || CONSTANTS.ATTACK_DISTANCE;
+      const lungeDur = activeWeapon.lungeDuration || CONSTANTS.ATTACK_LUNGE_DURATION;
+      const arcDur = activeWeapon.arcDuration || CONSTANTS.SWORD_ARC_DURATION;
+      const startAng = state.isHardAttack
+        ? activeWeapon.hardStartAngle
+        : activeWeapon.startAngle;
+      const endAng = state.isHardAttack
+        ? activeWeapon.hardEndAngle
+        : activeWeapon.endAngle;
+
       state.lastPlayerPosition.copy(state.player.position);
 
       if (
         !state.attackLungeBlocked &&
-        state.attackLungeElapsed < CONSTANTS.ATTACK_LUNGE_DURATION
+        state.attackLungeElapsed < lungeDur
       ) {
         state.attackLungeElapsed += deltaTime;
-        const lt = Math.min(
-          1,
-          state.attackLungeElapsed / CONSTANTS.ATTACK_LUNGE_DURATION,
-        );
+        const lt = Math.min(1, state.attackLungeElapsed / lungeDur);
         const eased = dashCurve(lt);
-        const stepDist =
-          (eased - state.attackPrevProgress) * CONSTANTS.ATTACK_DISTANCE;
+        const stepDist = (eased - state.attackPrevProgress) * lungeDist;
         state.attackPrevProgress = eased;
 
         state.dashGhostTimer -= deltaTime;
@@ -924,7 +932,9 @@ function animate() {
           spawnDashGhost(
             state.player.position,
             state.player.quaternion,
-            state.isHardAttack ? 0xff55cc : 0x55ccff,
+            state.isHardAttack
+              ? activeWeapon.hardColorHex
+              : activeWeapon.colorHex,
           );
         }
 
@@ -948,16 +958,12 @@ function animate() {
       }
 
       state.swordRotationTimer += deltaTime;
-      const progress = Math.min(
-        state.swordRotationTimer / CONSTANTS.SWORD_ARC_DURATION,
-        1,
-      );
+      const progress = Math.min(state.swordRotationTimer / arcDur, 1);
       const swingCurve = Math.pow(progress, 0.78);
       state.swordPivot.rotation.y =
-        CONSTANTS.SWORD_START_ANGLE +
-        (CONSTANTS.SWORD_END_ANGLE - CONSTANTS.SWORD_START_ANGLE) * swingCurve;
+        startAng + (endAng - startAng) * swingCurve;
 
-      if (state.swordSlashArc) {
+      if (state.swordSlashArc && state.swordSlashArc.visible) {
         const baseOpacity = state.isHardAttack ? 0.58 : 0.42;
         const arcFade = Math.sin(progress * Math.PI);
         state.swordSlashArc.material.opacity = baseOpacity * (0.25 + 0.75 * arcFade);
@@ -974,14 +980,16 @@ function animate() {
         state.isFirstSwordFrame = false;
       }
 
-      // Sword trail particles
+      // Weapon trail particles
       const tipDistance = state.lastSwordTipPosition.distanceTo(currTipPos);
       const particleSpacing = 0.12;
       const particlesToSpawn = Math.max(
         1,
         Math.ceil(tipDistance / particleSpacing),
       );
-      const trailColor = state.isHardAttack ? 0xff66dd : 0x88eeff;
+      const trailColor = state.isHardAttack
+        ? activeWeapon.hardColorHex
+        : activeWeapon.colorHex;
       const interpPos = new THREE.Vector3();
 
       for (let i = 1; i <= particlesToSpawn; i++) {
@@ -1189,9 +1197,11 @@ export function processEnemyHit(
     kbDir.set(0, 0, 1);
   }
 
-  const kbForce = isHard
-    ? CONSTANTS.ENEMY_KNOCKBACK_HARD
-    : CONSTANTS.ENEMY_KNOCKBACK_NORMAL;
+  const weapon = getWeapon(state.equippedWeapon);
+  const kbMult = weapon.knockbackMult || 1.0;
+  const kbForce =
+    (isHard ? CONSTANTS.ENEMY_KNOCKBACK_HARD : CONSTANTS.ENEMY_KNOCKBACK_NORMAL) *
+    kbMult;
 
   const died = enemy.takeDamage(damage, kbDir, kbForce, isHard);
   const wallThreshold = 1.2;
@@ -1543,34 +1553,95 @@ function updateRoomInteractable(deltaTime) {
   }
 }
 
+function updateChakram(deltaTime) {
+  const c = state.chakramProjectile;
+  if (!c) return;
+
+  c.lifeTimer -= deltaTime;
+  c.mesh.rotation.z += deltaTime * 20;
+
+  const pos = c.mesh.position;
+
+  if (c.phase === "out") {
+    pos.addScaledVector(c.direction, c.speed * deltaTime);
+    const dist = Math.hypot(pos.x - c.origin.x, pos.z - c.origin.z);
+    const outOfBounds =
+      Math.abs(pos.x) > CONSTANTS.ARENA_WIDTH / 2 - 0.3 ||
+      Math.abs(pos.z) > CONSTANTS.ARENA_DEPTH / 2 - 0.3;
+    if (dist >= c.maxRange || outOfBounds || pointHitsObstacle(pos, 0.25)) {
+      c.phase = "hang";
+      createImpactFlare(pos);
+    }
+  } else if (c.phase === "hang") {
+    c.hangTimer -= deltaTime;
+    if (c.hangTimer <= 0) {
+      c.phase = "return";
+    }
+  } else {
+    const toPlayer = state.player.position.clone().sub(pos);
+    toPlayer.y = 0;
+    const dist = toPlayer.length();
+    if (dist < 0.85 || c.lifeTimer <= 0) {
+      state.scene.remove(c.mesh);
+      state.chakramProjectile = null;
+      return;
+    }
+    toPlayer.divideScalar(dist);
+    pos.addScaledVector(toPlayer, c.speed * 1.15 * deltaTime);
+  }
+
+  // Reflect enemy bullets touched by spinning chakram
+  for (let j = state.bullets.length - 1; j >= 0; j--) {
+    const bullet = state.bullets[j];
+    if (bullet.isReflected || bullet.fromPlayer) continue;
+    const dx = pos.x - bullet.mesh.position.x;
+    const dz = pos.z - bullet.mesh.position.z;
+    const r = c.radius + 0.35;
+    if (dx * dx + dz * dz <= r * r) {
+      bullet.isReflected = true;
+      bullet.velocity.negate().multiplyScalar(CONSTANTS.REFLECTED_BULLET_SPEED_MULTIPLIER);
+      bullet.mesh.material.color.setHex(0xcc66ff);
+      bullet.light.color.setHex(0xcc66ff);
+      createImpactFlare(bullet.mesh.position);
+      sound.playParry();
+    }
+  }
+
+  // Pierce enemies once on outbound trip and once on return trip!
+  const hitList = c.phase === "return" ? c.hitReturn : c.hitOut;
+  for (let i = state.enemies.length - 1; i >= 0; i--) {
+    const enemy = state.enemies[i];
+    if (hitList.includes(enemy)) continue;
+    const dx = pos.x - enemy.mesh.position.x;
+    const dz = pos.z - enemy.mesh.position.z;
+    const hitR = c.radius + enemy.radius + 0.15;
+    if (dx * dx + dz * dz <= hitR * hitR) {
+      hitList.push(enemy);
+      const hitDir =
+        c.phase === "return"
+          ? state.player.position.clone().sub(pos).normalize()
+          : c.direction;
+      processEnemyHit(enemy, i, c.damage, hitDir, c.isHard);
+    }
+  }
+
+  if (c.lifeTimer <= 0 && state.chakramProjectile) {
+    state.scene.remove(c.mesh);
+    state.chakramProjectile = null;
+  }
+}
+
 function openArmoryChoice(inter, room) {
   stopDash(false);
   stopAttack();
   state.gameState = "choosing";
   sound.playDraftOpen();
 
-  const weaponOptions = [
-    {
-      id: "sword",
-      name: "KNIGHT BLADE",
-      icon: "⚔",
-      color: "#00ccff",
-      badge: "BALANCED ARC",
-      description: "Crisp dash-lunge with wide bullet-reflecting slash.",
-    },
-    {
-      id: "shotgun",
-      name: "HELLFIRE SHOTGUN",
-      icon: "💥",
-      color: "#ffaa33",
-      badge: "3-PELLET BURST",
-      description: "Close-range scatter blast; heavy hold fires 5 high-impact shells.",
-    },
-  ].filter((w) => w.id !== state.equippedWeapon);
+  const weaponOptions = getArmoryWeaponOptions(state.equippedWeapon, 2);
 
   showChoiceModal(
     "THE ARMORY",
-    `CURRENTLY EQUIPPED: ${state.equippedWeapon.toUpperCase()}`,
+    `CURRENTLY EQUIPPED: ${getWeapon(state.equippedWeapon).name}`,
     weaponOptions,
     (picked) => {
       state.equippedWeapon = picked.id;
@@ -1851,6 +1922,11 @@ function clearEnemiesAndBullets() {
     state.bullets[i].destroy();
   }
   state.bullets.length = 0;
+
+  if (state.chakramProjectile) {
+    state.scene.remove(state.chakramProjectile.mesh);
+    state.chakramProjectile = null;
+  }
 }
 
 function clearItems() {
