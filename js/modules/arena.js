@@ -1,17 +1,16 @@
-// rberenguel/eixut/eixut-4ac6548c249ebe36481b419891e1f9d663f25fb5/js/modules/arena.js
 import { state } from "./state.js";
 import { ARENA_WIDTH, ARENA_DEPTH, PLAYER_SIZE } from "./constants.js";
-
-// In arena.js
+import { generateFloorTexture } from "./textureGenerator.js";
 
 export function createDoors() {
   state.doors = {};
-  const doorGeometry = new THREE.BoxGeometry(4, 2, 0.5);
-  // Default material is now a semi-transparent grey for "locked" doors
-  const doorMaterial = new THREE.MeshBasicMaterial({
-    color: 0x888888,
+  const doorGeometry = new THREE.BoxGeometry(3.8, 1.5, 0.4);
+  const doorMaterial = new THREE.MeshStandardMaterial({
+    color: 0x555555,
+    emissive: 0x111111,
+    roughness: 0.4,
     transparent: true,
-    opacity: 0.5,
+    opacity: 0.65,
   });
 
   const createDoor = (name, position, rotationY = 0) => {
@@ -20,20 +19,31 @@ export function createDoors() {
     door.rotation.y = rotationY;
     door.visible = true;
     door.name = name;
+    door.castShadow = true;
+
+    // Crisp frame outline on door
+    const edges = new THREE.EdgesGeometry(doorGeometry);
+    door.add(
+      new THREE.LineSegments(
+        edges,
+        new THREE.LineBasicMaterial({ color: 0x000000 }),
+      ),
+    );
+
     state.scene.add(door);
     state.doors[name] = door;
   };
 
-  createDoor("north", new THREE.Vector3(0, 1, -ARENA_DEPTH / 2));
-  createDoor("south", new THREE.Vector3(0, 1, ARENA_DEPTH / 2));
-  createDoor("east", new THREE.Vector3(ARENA_WIDTH / 2, 1, 0), Math.PI / 2);
-  createDoor("west", new THREE.Vector3(-ARENA_WIDTH / 2, 1, 0), Math.PI / 2);
+  createDoor("north", new THREE.Vector3(0, 0.75, -ARENA_DEPTH / 2));
+  createDoor("south", new THREE.Vector3(0, 0.75, ARENA_DEPTH / 2));
+  createDoor("east", new THREE.Vector3(ARENA_WIDTH / 2, 0.75, 0), Math.PI / 2);
+  createDoor("west", new THREE.Vector3(-ARENA_WIDTH / 2, 0.75, 0), Math.PI / 2);
 
+  // Special end-of-floor portal arch
   const specialDoorGroup = new THREE.Group();
 
-  // The Arch Frame
   const archShape = new THREE.Shape();
-  const archRadius = 2.5;
+  const archRadius = 2.4;
   const frameThickness = 0.5;
   archShape.moveTo(-archRadius - frameThickness, 0);
   archShape.lineTo(-archRadius - frameThickness, archRadius);
@@ -53,31 +63,30 @@ export function createDoors() {
   const extrudeSettings = { depth: 0.5, bevelEnabled: false };
   const frameGeo = new THREE.ExtrudeGeometry(archShape, extrudeSettings);
   const frameMat = new THREE.MeshStandardMaterial({
-    color: 0x330000,
-    roughness: 0.2,
+    color: 0x330808,
+    emissive: 0x1a0000,
+    roughness: 0.35,
   });
   const archFrame = new THREE.Mesh(frameGeo, frameMat);
   archFrame.position.z = -0.25;
+  archFrame.castShadow = true;
 
-  // The Glowing Portal
-  const portalGeo = new THREE.PlaneGeometry(archRadius * 2, archRadius);
+  const portalGeo = new THREE.PlaneGeometry(archRadius * 2, archRadius * 1.4);
   const portalMat = new THREE.MeshBasicMaterial({
-    color: 0xff0000,
+    color: 0xff1122,
     transparent: true,
-    opacity: 0.3,
+    opacity: 0.45,
     side: THREE.DoubleSide,
   });
   const portalPlane = new THREE.Mesh(portalGeo, portalMat);
-  portalPlane.position.set(0, archRadius, 0);
+  portalPlane.position.set(0, archRadius * 0.7, 0);
 
   specialDoorGroup.add(archFrame);
   specialDoorGroup.add(portalPlane);
-
-  // Set position to the NORTH wall and rotate it to face inwards
   specialDoorGroup.position.set(0, 0, -ARENA_DEPTH / 2);
   specialDoorGroup.rotation.y = Math.PI;
-
   specialDoorGroup.visible = false;
+
   state.scene.add(specialDoorGroup);
   state.doors.special = specialDoorGroup;
 }
@@ -85,15 +94,73 @@ export function createDoors() {
 export function createArena() {
   const halfWidth = ARENA_WIDTH / 2;
   const halfDepth = ARENA_DEPTH / 2;
+
+  // Grounded stone diorama floor receiving real shadows
+  const floorTex = generateFloorTexture(512, 6);
+  const floorGeo = new THREE.PlaneGeometry(ARENA_WIDTH, ARENA_DEPTH);
+  const floorMat = new THREE.MeshStandardMaterial({
+    map: floorTex,
+    roughness: 0.92,
+    metalness: 0.05,
+  });
+  state.arenaFloor = new THREE.Mesh(floorGeo, floorMat);
+  state.arenaFloor.rotation.x = -Math.PI / 2;
+  state.arenaFloor.position.y = 0;
+  state.arenaFloor.receiveShadow = true;
+  state.scene.add(state.arenaFloor);
+
+  // Thick dark diorama plinth beneath the floor so the arena feels physically substantial
+  const plinthGeo = new THREE.BoxGeometry(
+    ARENA_WIDTH + 0.5,
+    1.8,
+    ARENA_DEPTH + 0.5,
+  );
+  const plinthMat = new THREE.MeshStandardMaterial({
+    color: 0x0d0d11,
+    roughness: 0.95,
+    metalness: 0.05,
+  });
+  const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+  plinth.position.y = -0.92;
+  plinth.receiveShadow = true;
+  state.scene.add(plinth);
+
+  // Corner stone bollards for crisp diorama framing
+  const bollardGeo = new THREE.BoxGeometry(0.65, 1.1, 0.65);
+  const bollardMat = new THREE.MeshStandardMaterial({
+    color: 0x1c1c22,
+    roughness: 0.85,
+  });
+  const corners = [
+    [-halfWidth - 0.15, -halfDepth - 0.15],
+    [halfWidth + 0.15, -halfDepth - 0.15],
+    [-halfWidth - 0.15, halfDepth + 0.15],
+    [halfWidth + 0.15, halfDepth + 0.15],
+  ];
+  for (const [cx, cz] of corners) {
+    const bollard = new THREE.Mesh(bollardGeo, bollardMat);
+    bollard.position.set(cx, 0.45, cz);
+    bollard.castShadow = true;
+    bollard.receiveShadow = true;
+    bollard.add(
+      new THREE.LineSegments(
+        new THREE.EdgesGeometry(bollardGeo),
+        new THREE.LineBasicMaterial({ color: 0x331115 }),
+      ),
+    );
+    state.scene.add(bollard);
+  }
+
+  // Signature crimson arena boundary line (flashes white on player hit)
   const points = [
-    new THREE.Vector3(-halfWidth, 0, -halfDepth),
-    new THREE.Vector3(halfWidth, 0, -halfDepth),
-    new THREE.Vector3(halfWidth, 0, halfDepth),
-    new THREE.Vector3(-halfWidth, 0, halfDepth),
-    new THREE.Vector3(-halfWidth, 0, -halfDepth),
+    new THREE.Vector3(-halfWidth, 0.03, -halfDepth),
+    new THREE.Vector3(halfWidth, 0.03, -halfDepth),
+    new THREE.Vector3(halfWidth, 0.03, halfDepth),
+    new THREE.Vector3(-halfWidth, 0.03, halfDepth),
+    new THREE.Vector3(-halfWidth, 0.03, -halfDepth),
   ];
   const material = new THREE.LineBasicMaterial({
-    color: 0xff0000,
+    color: 0xcc1122,
     linewidth: 1,
   });
   state.arenaBounds = new THREE.Line(
@@ -110,24 +177,84 @@ export function clearObstacles() {
   state.obstacles = [];
 }
 
+function addMonolith(x, z, w, h, d, bodyMat, trimMat) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const obstacle = new THREE.Mesh(geo, bodyMat);
+  obstacle.position.set(x, h / 2, z);
+  obstacle.castShadow = true;
+  obstacle.receiveShadow = true;
+
+  // Subtle dark edges for Bleak Sword graphic clarity
+  obstacle.add(
+    new THREE.LineSegments(
+      new THREE.EdgesGeometry(geo),
+      new THREE.LineBasicMaterial({ color: 0x050508 }),
+    ),
+  );
+
+  // Thin top trim slab catching directional light
+  const trimGeo = new THREE.BoxGeometry(w + 0.08, 0.12, d + 0.08);
+  const trim = new THREE.Mesh(trimGeo, trimMat);
+  trim.position.y = h / 2 + 0.04;
+  trim.receiveShadow = true;
+  obstacle.add(trim);
+
+  obstacle.updateMatrixWorld(true);
+  obstacle.userData.box = new THREE.Box3().setFromObject(obstacle);
+
+  state.scene.add(obstacle);
+  state.obstacles.push(obstacle);
+}
+
 export function createObstacles() {
   clearObstacles();
   const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
-  if (room && room.type === "normal") {
-    const hue = Math.abs(
-      Math.sin(state.currentRoom.x * 0.5 + state.currentRoom.y * 0.3),
-    );
-    const roomColor = new THREE.Color().setHSL(hue, 0.4, 0.25); // (hue, saturation, lightness)
-    const obstacle = new THREE.Mesh(
-      new THREE.BoxGeometry(PLAYER_SIZE * 6, PLAYER_SIZE * 2, PLAYER_SIZE),
-      new THREE.MeshStandardMaterial({
-        color: roomColor,
-        transparent: true,
-        opacity: 0.3,
-      }),
-    );
-    obstacle.position.set(0, PLAYER_SIZE, 0);
-    state.scene.add(obstacle);
-    state.obstacles.push(obstacle);
+  if (!room || room.type !== "normal") return;
+
+  const rx = state.currentRoom.x;
+  const ry = state.currentRoom.y;
+  const hue = Math.abs(Math.sin(rx * 0.55 + ry * 0.37));
+  const stoneColor = new THREE.Color().setHSL(hue, 0.18, 0.16);
+  const trimColor = new THREE.Color().setHSL(hue, 0.35, 0.28);
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: stoneColor,
+    roughness: 0.85,
+    metalness: 0.1,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: trimColor,
+    roughness: 0.7,
+    metalness: 0.15,
+  });
+
+  const layoutIndex = Math.abs(rx * 7 + ry * 13) % 5;
+
+  switch (layoutIndex) {
+    case 0:
+      // Central low barrier
+      addMonolith(0, 0, PLAYER_SIZE * 4.5, 1.5, PLAYER_SIZE * 1.3, bodyMat, trimMat);
+      break;
+    case 1:
+      // Two flanking pillars (open center lane)
+      addMonolith(-3.0, 0, 1.5, 2.0, 1.5, bodyMat, trimMat);
+      addMonolith(3.0, 0, 1.5, 2.0, 1.5, bodyMat, trimMat);
+      break;
+    case 2:
+      // Four tactical corner pillars
+      addMonolith(-3.1, -3.1, 1.25, 1.9, 1.25, bodyMat, trimMat);
+      addMonolith(3.1, -3.1, 1.25, 1.9, 1.25, bodyMat, trimMat);
+      addMonolith(-3.1, 3.1, 1.25, 1.9, 1.25, bodyMat, trimMat);
+      addMonolith(3.1, 3.1, 1.25, 1.9, 1.25, bodyMat, trimMat);
+      break;
+    case 3:
+      // Diagonal cover walls
+      addMonolith(-2.6, -2.3, 2.2, 1.55, 1.0, bodyMat, trimMat);
+      addMonolith(2.6, 2.3, 2.2, 1.55, 1.0, bodyMat, trimMat);
+      break;
+    case 4:
+      // Central altar block
+      addMonolith(0, 0, 2.0, 1.8, 2.0, bodyMat, trimMat);
+      break;
   }
 }

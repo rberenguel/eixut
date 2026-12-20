@@ -1,164 +1,226 @@
 import { state } from "./state.js";
 import { Bullet } from "./bullet.js";
+import { sound } from "./audio.js";
 import {
   SWIPE_DELTA,
   ATTACK_SWIPE_DELTA,
   LONG_HOLD_DURATION_MS,
   HOLD_DURATION_MS,
+  INPUT_BUFFER_DURATION,
+  DASH_REFINE_WINDOW,
   PLAYER_DAMAGE,
   ATTACK_COOLDOWN,
-  PLAYER_SIZE,
-  ATTACK_DISTANCE,
   SHOTGUN_DISTANCE,
   HARD_ATTACK_DAMAGE_MULTIPLIER,
   HARD_ATTACK_COOLDOWN_MULTIPLIER,
+  HARD_ATTACK_SCALE_MULTIPLIER,
+  SWORD_START_ANGLE,
   SHIELD_DURATION,
   SHOTGUN_SPEED_MULTIPLIER,
   ENERGY_COST_ATTACK,
   ENERGY_COST_HARD_ATTACK,
   ENERGY_COST_SHOTGUN,
   ENERGY_COST_SHIELD,
-  SHOTGUN_AMMO,
+  ENERGY_REGEN_DELAY,
+  SCREEN_SHAKE_INTENSITY,
 } from "./constants.js";
 import { updatePlayerHealthColor } from "./player.js";
-import { isMobile, pointToSegmentDistanceSq } from "./utils.js";
-import { processEnemyHit } from "../game.js";
-import { updateUI } from "./ui.js";
+import {
+  isMobile,
+  canCancelAttack,
+  canCancelDash,
+  startScreenShake,
+} from "./utils.js";
+import { createDashDust, spawnDashGhost } from "./particles.js";
+import { updateUI, flashEnergyBar } from "./ui.js";
 
 function getMoveDirection(deltaX, deltaY) {
-  const viewDir = new THREE.Vector3();
-  state.camera.getWorldDirection(viewDir);
-  viewDir.y = 0;
-  viewDir.normalize();
-  const rightDir = new THREE.Vector3();
-  rightDir.crossVectors(state.camera.up, viewDir).normalize();
-  const moveDir = rightDir
-    .multiplyScalar(-deltaX)
-    .add(viewDir.multiplyScalar(-deltaY));
+  // World-fixed screen-to-XZ mapping: immune to diorama camera parallax or shake
+  const moveDir = new THREE.Vector3(deltaX, 0, deltaY);
+  if (moveDir.lengthSq() < 0.0001) {
+    return new THREE.Vector3(0, 0, 1);
+  }
   moveDir.normalize();
   return moveDir;
 }
 
-function movePlayer(direction) {
-  if (state.isTransitioning) return;
-  if (state.isDashing || state.isAttacking) return;
+function cancelAttackForMobility() {
+  if (!state.isAttacking) return;
+  state.isAttacking = false;
+  state.isHardAttack = false;
+  state.sword.visible = false;
+  if (state.swordSlashArc) state.swordSlashArc.visible = false;
+  state.swordPivot.rotation.y = 0;
+  state.swordPivot.scale.set(1, 1, 1);
+}
+
+function cancelDashForChain() {
+  if (!state.isDashing) return;
+  state.isDashing = false;
+  state.dashRefineTimer = 0;
+  state.dashOriginCoords = null;
+}
+
+function spendEnergy(amount) {
+  state.playerEnergy = Math.max(0, state.playerEnergy - amount);
+  state.energyRegenDelayTimer = ENERGY_REGEN_DELAY;
+}
+
+function movePlayer(direction, originCoords = null) {
+  if (state.isTransitioning) return false;
+  if (state.isDashing) {
+    if (canCancelDash()) {
+      cancelDashForChain();
+    } else {
+      return false;
+    }
+  }
+  if (state.isAttacking) {
+    if (canCancelAttack()) {
+      cancelAttackForMobility();
+    } else {
+      return false;
+    }
+  }
+
   state.isDashing = true;
+  state.dashElapsed = 0;
+  state.dashPrevProgress = 0;
+  state.dashDustSpawned = 0;
+  state.dashGhostTimer = 0.025;
+  state.dashRefineTimer = originCoords ? DASH_REFINE_WINDOW : 0;
+  state.dashOriginCoords = originCoords
+    ? { x: originCoords.x, y: originCoords.y }
+    : null;
+  state.playerResidualVelocity.set(0, 0, 0);
   state.dashStartPosition.copy(state.player.position);
   state.dashDirection.copy(direction);
 
   const angle = Math.atan2(direction.x, direction.z);
   state.targetQuaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+  state.player.quaternion.slerp(state.targetQuaternion, 0.45);
+
+  spawnDashGhost(state.player.position, state.player.quaternion, 0x99ccff);
+  createDashDust(state.player.position, direction, 3);
+  sound.playDash();
+  return true;
 }
 
-function startPlayerAttack(direction) {
-  if (state.isTransitioning) return;
-  if (state.isDashing || state.isAttacking || state.attackCooldownTimer > 0 || state.playerEnergy < ENERGY_COST_ATTACK) {
-    log(`ATK BLOCKED dash=${state.isDashing} atk=${state.isAttacking} cd=${state.attackCooldownTimer.toFixed(2)} e=${state.playerEnergy.toFixed(0)}<${ENERGY_COST_ATTACK}`);
-    return;
+function executeSwordAttack(direction, isHard) {
+  if (state.isTransitioning) return false;
+  if (state.isAttacking || state.attackCooldownTimer > 0) {
+    return false;
+  }
+  if (state.isDashing) {
+    if (canCancelDash()) {
+      cancelDashForChain();
+    } else {
+      return false;
+    }
   }
 
-  state.playerEnergy -= ENERGY_COST_ATTACK;
+  // Graceful fallback: if hard-attack was requested without enough energy, fall back to normal attack
+  if (isHard && state.playerEnergy < ENERGY_COST_HARD_ATTACK) {
+    if (state.playerEnergy >= ENERGY_COST_ATTACK) {
+      isHard = false;
+    } else {
+      sound.playNoEnergy();
+      flashEnergyBar();
+      return true; // Consumed (don't keep retrying in buffer)
+    }
+  } else if (!isHard && state.playerEnergy < ENERGY_COST_ATTACK) {
+    sound.playNoEnergy();
+    flashEnergyBar();
+    return true;
+  }
+
+  const cost = isHard ? ENERGY_COST_HARD_ATTACK : ENERGY_COST_ATTACK;
+  spendEnergy(cost);
+
+  state.isHardAttack = isHard;
   state.isFirstSwordFrame = true;
-  state.currentAttackDamage = PLAYER_DAMAGE;
-  state.attackCooldownTimer = ATTACK_COOLDOWN;
+  state.currentAttackDamage = isHard
+    ? PLAYER_DAMAGE * HARD_ATTACK_DAMAGE_MULTIPLIER
+    : PLAYER_DAMAGE;
+  state.attackCooldownTimer = isHard
+    ? ATTACK_COOLDOWN * HARD_ATTACK_COOLDOWN_MULTIPLIER
+    : ATTACK_COOLDOWN;
+
   state.isAttacking = true;
+  state.attackLungeElapsed = 0;
+  state.attackPrevProgress = 0;
+  state.attackLungeBlocked = false;
+  state.dashGhostTimer = 0.03;
+  state.playerResidualVelocity.set(0, 0, 0);
+  state.swordRotationTimer = 0;
   state.hitEnemiesInAttack = [];
   state.attackStartPosition.copy(state.player.position);
+  state.lastPlayerPosition.copy(state.player.position);
   state.attackDirection.copy(direction);
 
   const angle = Math.atan2(direction.x, direction.z);
   state.player.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+  state.targetQuaternion.copy(state.player.quaternion);
 
-  const attackEndPoint = new THREE.Vector3()
-    .copy(state.attackStartPosition)
-    .addScaledVector(state.attackDirection, ATTACK_DISTANCE);
-  const attackPathHitRadiusSq = (PLAYER_SIZE * 1.5) ** 2;
-
-  for (let i = state.enemies.length - 1; i >= 0; i--) {
-    const enemy = state.enemies[i];
-    if (state.hitEnemiesInAttack.includes(enemy)) continue;
-    const enemyPos = enemy.mesh.position;
-
-    const distSq = pointToSegmentDistanceSq(
-      { x: enemyPos.x, z: enemyPos.z },
-      { x: state.attackStartPosition.x, z: state.attackStartPosition.z },
-      { x: attackEndPoint.x, z: attackEndPoint.z },
-    );
-
-    if (distSq <= attackPathHitRadiusSq) {
-      processEnemyHit(enemy, i, state.currentAttackDamage);
-    }
+  // Configure blade color, start angle & size for normal vs hard attack
+  const bladeColor = isHard ? 0xff44cc : 0x00ccff;
+  const bladeScale = isHard ? HARD_ATTACK_SCALE_MULTIPLIER : 1.0;
+  state.sword.material.color.setHex(bladeColor);
+  state.swordPivot.rotation.y = SWORD_START_ANGLE;
+  state.swordPivot.scale.set(bladeScale, bladeScale, bladeScale);
+  state.sword.visible = true;
+  if (state.swordSlashArc) {
+    state.swordSlashArc.material.color.setHex(bladeColor);
+    state.swordSlashArc.material.opacity = isHard ? 0.55 : 0.4;
+    state.swordSlashArc.visible = true;
   }
-}
 
-function startPlayerHardAttack(direction) {
-  if (state.isTransitioning) return;
-  if (
-    state.isDashing ||
-    state.isAttacking ||
-    state.attackCooldownTimer > 0 ||
-    state.playerEnergy < ENERGY_COST_HARD_ATTACK
-  )
-    return;
-
-  state.playerEnergy -= ENERGY_COST_HARD_ATTACK;
-  state.isFirstSwordFrame = true;
-  state.currentAttackDamage = PLAYER_DAMAGE * HARD_ATTACK_DAMAGE_MULTIPLIER;
-  state.attackCooldownTimer = ATTACK_COOLDOWN * HARD_ATTACK_COOLDOWN_MULTIPLIER;
-  state.isAttacking = true;
-  state.hitEnemiesInAttack = [];
-  state.attackStartPosition.copy(state.player.position);
-  state.attackDirection.copy(direction);
-
-  const angle = Math.atan2(direction.x, direction.z);
-  state.player.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
-
-  const attackEndPoint = new THREE.Vector3()
-    .copy(state.attackStartPosition)
-    .addScaledVector(state.attackDirection, ATTACK_DISTANCE);
-  const attackPathHitRadiusSq = (PLAYER_SIZE * 1.5) ** 2;
-
-  for (let i = state.enemies.length - 1; i >= 0; i--) {
-    const enemy = state.enemies[i];
-    if (state.hitEnemiesInAttack.includes(enemy)) continue;
-    const enemyPos = enemy.mesh.position;
-
-    const distSq = pointToSegmentDistanceSq(
-      { x: enemyPos.x, z: enemyPos.z },
-      { x: state.attackStartPosition.x, z: state.attackStartPosition.z },
-      { x: attackEndPoint.x, z: attackEndPoint.z },
-    );
-
-    if (distSq <= attackPathHitRadiusSq) {
-      processEnemyHit(enemy, i, state.currentAttackDamage);
-    }
+  // Explosive lunge posture + dust + sound (no random camera jitter on empty swing)
+  if (state.playerVisual) {
+    state.playerVisual.scale.set(0.84, 0.86, 1.32);
   }
+  createDashDust(state.player.position, direction, isHard ? 5 : 3);
+  if (isHard) {
+    state.shakeKick.addScaledVector(direction, SCREEN_SHAKE_INTENSITY * 1.1);
+  }
+  sound.playSlash(isHard);
+  return true;
 }
 
 function startPlayerShotgunAttack(direction) {
-  if (state.isTransitioning) return;
-  if (
-    state.isDashing ||
-    state.isAttacking ||
-    state.attackCooldownTimer > 0 ||
-    !state.hasShotgun ||
-    state.shotgunAmmo <= 0 ||
-    state.playerEnergy < ENERGY_COST_SHOTGUN
-  )
-    return;
+  if (state.isTransitioning) return false;
+  if (state.isAttacking || state.attackCooldownTimer > 0) {
+    return false;
+  }
+  if (state.isDashing) {
+    if (canCancelDash()) {
+      cancelDashForChain();
+    } else {
+      return false;
+    }
+  }
+  if (!state.hasShotgun || state.shotgunAmmo <= 0) {
+    return executeSwordAttack(direction, false);
+  }
+  if (state.playerEnergy < ENERGY_COST_SHOTGUN) {
+    sound.playNoEnergy();
+    flashEnergyBar();
+    return true;
+  }
 
-  state.playerEnergy -= ENERGY_COST_SHOTGUN;
+  spendEnergy(ENERGY_COST_SHOTGUN);
   state.shotgunAmmo--;
   if (state.shotgunAmmo <= 0) {
     state.hasShotgun = false;
   }
-  updateUI(); // This will update the shell icons
+  updateUI();
   state.attackCooldownTimer = ATTACK_COOLDOWN;
 
   const angle = Math.atan2(direction.x, direction.z);
   state.player.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+  state.targetQuaternion.copy(state.player.quaternion);
 
-  const spreadAngle = Math.PI / 16; // Angle for the spread
+  const spreadAngle = Math.PI / 14;
   const leftDirection = direction
     .clone()
     .applyAxisAngle(new THREE.Vector3(0, 1, 0), spreadAngle);
@@ -180,24 +242,90 @@ function startPlayerShotgunAttack(direction) {
   state.bullets.push(b(leftTargetPosition));
   state.bullets.push(b(rightTargetPosition));
 
+  // Recoil feel
+  if (state.playerVisual) {
+    state.playerVisual.scale.set(1.22, 0.88, 0.78);
+  }
+  const recoilDir = direction.clone().negate();
+  startScreenShake(SCREEN_SHAKE_INTENSITY * 1.25, 0.12, recoilDir);
+  sound.playShotgun();
+
   state.shotgunStick.visible = true;
   setTimeout(() => {
     state.shotgunStick.visible = false;
-  }, 100);
+  }, 110);
+  return true;
 }
 
 function activateShield() {
-  if (state.isTransitioning) return;
-  if (
-    state.attackCooldownTimer > 0 ||
-    state.shieldTimer > 0 ||
-    state.playerEnergy < ENERGY_COST_SHIELD
-  )
-    return;
-  state.playerEnergy -= ENERGY_COST_SHIELD;
+  if (state.isTransitioning) return false;
+  if (state.shieldTimer > 0 || state.attackCooldownTimer > 0) return false;
+  if (state.isDashing && canCancelDash()) {
+    cancelDashForChain();
+  }
+  if (state.isAttacking) {
+    if (canCancelAttack()) {
+      cancelAttackForMobility();
+    } else {
+      return false;
+    }
+  }
+  if (state.playerEnergy < ENERGY_COST_SHIELD) {
+    sound.playNoEnergy();
+    flashEnergyBar();
+    return true;
+  }
+
+  spendEnergy(ENERGY_COST_SHIELD);
   state.attackCooldownTimer = ATTACK_COOLDOWN;
   state.shieldTimer = SHIELD_DURATION;
   state.shield.visible = true;
+  if (state.playerVisual) {
+    state.playerVisual.scale.set(1.18, 0.88, 1.18);
+  }
+  sound.playShield();
+  return true;
+}
+
+function executeAction(action) {
+  switch (action.type) {
+    case "dash":
+      return movePlayer(action.direction, action.originCoords || null);
+    case "attack":
+      return executeSwordAttack(action.direction, false);
+    case "hardAttack":
+      return executeSwordAttack(action.direction, true);
+    case "shotgun":
+      return startPlayerShotgunAttack(action.direction);
+    case "shield":
+      return activateShield();
+    default:
+      return true;
+  }
+}
+
+function requestAction(type, direction = null, originCoords = null) {
+  const action = {
+    type,
+    direction: direction ? direction.clone() : null,
+    originCoords: originCoords ? { x: originCoords.x, y: originCoords.y } : null,
+    timestamp: performance.now() / 1000,
+  };
+  if (!executeAction(action)) {
+    state.bufferedAction = action;
+  }
+}
+
+export function consumeBufferedAction() {
+  if (!state.bufferedAction) return;
+  const age = performance.now() / 1000 - state.bufferedAction.timestamp;
+  if (age > INPUT_BUFFER_DURATION) {
+    state.bufferedAction = null;
+    return;
+  }
+  if (executeAction(state.bufferedAction)) {
+    state.bufferedAction = null;
+  }
 }
 
 const _log = [];
@@ -208,82 +336,127 @@ function log(msg) {
   if (el) el.innerHTML = _log.join("<br>");
 }
 
+function clearHoldState() {
+  state.isHolding = false;
+  state.isHardCharging = false;
+  state.hasAimDirection = false;
+  if (state.attackRangeIndicator) state.attackRangeIndicator.visible = false;
+  if (state.aimIndicator) state.aimIndicator.visible = false;
+  updatePlayerHealthColor();
+}
+
 function onSwipeStart(e) {
+  if (!e) return;
+  if (e.button !== undefined && e.button !== 0) return;
+  sound.unlock();
   if (state.gameState !== "playing") return;
   state.startCoords = { x: e.clientX, y: e.clientY };
-  state.holdStartTime = state.clock.getElapsedTime();
+  state.holdStartTime = performance.now() / 1000;
   state.gestureConsumed = false;
+  state.hasAimDirection = false;
 }
 
 function onSwipeMove(e) {
-  if (!state.startCoords || state.gameState !== "playing") return;
-  if (state.gestureConsumed) return;
-
-  const holdDuration = state.clock.getElapsedTime() - state.holdStartTime;
-  if (holdDuration > HOLD_DURATION_MS / 1000) return;
-
+  if (state.gameState !== "playing") return;
   const coords = e.touches ? e.touches[0] : e;
+  if (!coords) return;
+
+  // Refine dash angle smoothly during the first ~38ms of an active flick for laser accuracy
+  if (
+    state.gestureConsumed &&
+    state.isDashing &&
+    state.dashRefineTimer > 0 &&
+    state.dashOriginCoords
+  ) {
+    const rdx = coords.clientX - state.dashOriginCoords.x;
+    const rdy = coords.clientY - state.dashOriginCoords.y;
+    if (Math.hypot(rdx, rdy) > SWIPE_DELTA * 1.1) {
+      const refined = getMoveDirection(rdx, rdy);
+      state.dashDirection.lerp(refined, 0.65).normalize();
+      const angle = Math.atan2(state.dashDirection.x, state.dashDirection.z);
+      state.targetQuaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+    }
+    return;
+  }
+
+  if (!state.startCoords || state.gestureConsumed) return;
+
   const deltaX = coords.clientX - state.startCoords.x;
   const deltaY = coords.clientY - state.startCoords.y;
+  const dist = Math.hypot(deltaX, deltaY);
 
-  if (Math.abs(deltaX) > SWIPE_DELTA || Math.abs(deltaY) > SWIPE_DELTA) {
-    log(`MOVE-DASH h=${holdDuration.toFixed(2)} d=${Math.hypot(deltaX,deltaY).toFixed(0)}`);
+  const holdDuration = performance.now() / 1000 - state.holdStartTime;
+
+  // Once in hold stance, dragging aims the attack live without firing a dash
+  if (state.isHolding || holdDuration > HOLD_DURATION_MS / 1000) {
+    if (dist > ATTACK_SWIPE_DELTA * 0.65) {
+      state.aimDirection.copy(getMoveDirection(deltaX, deltaY));
+      state.hasAimDirection = true;
+    } else {
+      state.hasAimDirection = false;
+    }
+    return;
+  }
+
+  // Quick flick before hold threshold -> instant dash with 38ms direction refinement
+  if (dist > SWIPE_DELTA) {
+    log(`MOVE-DASH h=${holdDuration.toFixed(2)} d=${dist.toFixed(0)}`);
+    const origin = state.startCoords;
     state.gestureConsumed = true;
     state.startCoords = null;
-    movePlayer(getMoveDirection(deltaX, deltaY));
+    requestAction("dash", getMoveDirection(deltaX, deltaY), origin);
   }
 }
 
 function onSwipeEnd(e) {
+  state.dashOriginCoords = null;
   if (state.gestureConsumed) {
     state.gestureConsumed = false;
     return;
   }
   if (!state.startCoords || state.gameState !== "playing") return;
 
-  const holdDuration = state.clock.getElapsedTime() - state.holdStartTime;
+  const holdDuration = performance.now() / 1000 - state.holdStartTime;
   const endCoords = e.changedTouches ? e.changedTouches[0] : e;
+  if (!endCoords) {
+    onTouchCancel();
+    return;
+  }
   const deltaX = endCoords.clientX - state.startCoords.x;
   const deltaY = endCoords.clientY - state.startCoords.y;
+  const dist = Math.hypot(deltaX, deltaY);
 
   state.startCoords = null;
 
+  const wasHolding = state.isHolding;
   const isLongHold = holdDuration > LONG_HOLD_DURATION_MS / 1000;
-  const isNormalHold = holdDuration > HOLD_DURATION_MS / 1000;
+  const isNormalHold = holdDuration > HOLD_DURATION_MS / 1000 || wasHolding;
   const swipeThreshold = isNormalHold ? ATTACK_SWIPE_DELTA : SWIPE_DELTA;
-  const isSwipe = Math.hypot(deltaX, deltaY) > swipeThreshold;
-  let wasHolding = false;
+  const isSwipe = dist > swipeThreshold;
 
-  if (state.isHolding) {
-    wasHolding = true;
-    state.isHolding = false;
-    state.isHardCharging = false;
-    state.attackRangeIndicator.visible = false;
-    updatePlayerHealthColor();
+  if (wasHolding) {
+    clearHoldState();
   }
 
   if (isSwipe) {
     const moveDir = getMoveDirection(deltaX, deltaY);
-    const d = Math.hypot(deltaX, deltaY).toFixed(0);
     if (isLongHold) {
-      log(`END hard-atk h=${holdDuration.toFixed(2)} d=${d}`);
-      startPlayerHardAttack(moveDir);
+      log(`END hard-atk h=${holdDuration.toFixed(2)} d=${dist.toFixed(0)}`);
+      requestAction("hardAttack", moveDir);
     } else if (isNormalHold) {
-      log(`END atk h=${holdDuration.toFixed(2)} d=${d}`);
-      if (state.hasShotgun) {
-        startPlayerShotgunAttack(moveDir);
+      log(`END atk h=${holdDuration.toFixed(2)} d=${dist.toFixed(0)}`);
+      if (state.hasShotgun && state.shotgunAmmo > 0) {
+        requestAction("shotgun", moveDir);
       } else {
-        startPlayerAttack(moveDir);
+        requestAction("attack", moveDir);
       }
     } else {
-      log(`END short-dash h=${holdDuration.toFixed(2)} d=${d}`);
-      movePlayer(moveDir);
+      log(`END short-dash h=${holdDuration.toFixed(2)} d=${dist.toFixed(0)}`);
+      requestAction("dash", moveDir);
     }
-  } else {
-    if (!wasHolding) {
-      log(`END shield h=${holdDuration.toFixed(2)}`);
-      activateShield();
-    }
+  } else if (!wasHolding) {
+    log(`END shield h=${holdDuration.toFixed(2)}`);
+    requestAction("shield");
   }
 }
 
@@ -292,10 +465,7 @@ function onTouchCancel() {
   state.startCoords = null;
   state.gestureConsumed = false;
   if (state.isHolding) {
-    state.isHolding = false;
-    state.isHardCharging = false;
-    state.attackRangeIndicator.visible = false;
-    updatePlayerHealthColor();
+    clearHoldState();
   }
 }
 
@@ -306,19 +476,13 @@ export function setupControls() {
       (e) => onSwipeStart(e.touches[0]),
       { passive: true },
     );
-    window.addEventListener(
-      "touchmove",
-      onSwipeMove,
-      { passive: true },
-    );
+    window.addEventListener("touchmove", onSwipeMove, { passive: true });
     window.addEventListener("touchend", onSwipeEnd);
     window.addEventListener("touchcancel", onTouchCancel);
   } else {
     window.addEventListener("mousedown", onSwipeStart);
     window.addEventListener("mousemove", onSwipeMove);
     window.addEventListener("mouseup", onSwipeEnd);
+    window.addEventListener("blur", onTouchCancel);
   }
-
-  //
-  //
 }

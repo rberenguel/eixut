@@ -1,30 +1,45 @@
-// rberenguel/eixut/eixut-4ac6548c249ebe36481b419891e1f9d663f25fb5/js/game.js
 import { state } from "./modules/state.js";
 import * as CONSTANTS from "./modules/constants.js";
 import { ConeEnemy } from "./enemies/ConeEnemy.js";
 import { SphereEnemy } from "./enemies/SphereEnemy.js";
 import { Item } from "./modules/item.js";
-import { createPlayer, updatePlayerHealthColor } from "./modules/player.js";
+import {
+  createPlayer,
+  updatePlayerHealthColor,
+  setPlayerBodyColor,
+  setPlayerEmissive,
+} from "./modules/player.js";
 import { createArena, createObstacles, createDoors } from "./modules/arena.js";
 import {
   initParticles,
   updateSwordTrail,
   updateExplosionParticles,
   updateSplatters,
+  updateDashGhosts,
+  spawnDashGhost,
   createImpactFlare,
+  createHitSparks,
+  createDashDust,
   createPlayerHitExplosion,
+  createPlayerExplosion,
   createSplat,
   loadSplattersForRoom,
 } from "./modules/particles.js";
-import { setupControls } from "./modules/controls.js";
-import { updateUI } from "./modules/ui.js";
+import { setupControls, consumeBufferedAction } from "./modules/controls.js";
+import { updateUI, updateEnergyBar } from "./modules/ui.js";
+import { sound } from "./modules/audio.js";
 import { MapGenerator } from "./map.js";
 import {
   updateCameraZoom,
   startScreenShake,
+  startHardScreenShake,
+  triggerHitstop,
   pointToSegmentDistanceSq,
   handleObstacleCollision,
-  startHardScreenShake,
+  pointHitsObstacle,
+  isPlayerDashInvulnerable,
+  dashCurve,
+  dashSpeedCurve,
   isMobile,
 } from "./modules/utils.js";
 import { generateSplatterTextures } from "./modules/textureGenerator.js";
@@ -32,7 +47,7 @@ import { generateSplatterTextures } from "./modules/textureGenerator.js";
 const isDevel =
   window.location.hostname.startsWith("192") ||
   window.location.hostname.startsWith("127") ||
-  window.location.hostname === "localhost"; // Added localhost check for completeness
+  window.location.hostname === "localhost";
 
 const needsStandalone = () => {
   const standaloneiOS = window.navigator.standalone === true;
@@ -48,31 +63,54 @@ function init() {
   state.map = new MapGenerator(10, 10);
   state.map.generate(10);
   state.currentRoom = { x: 5, y: 5 };
-  state.splatterTextures = generateSplatterTextures(20, 128);
+  state.splatterTextures = generateSplatterTextures(12, 128);
 
   state.scene = new THREE.Scene();
-  state.scene.background = new THREE.Color(0x111111);
+  state.scene.background = new THREE.Color(0x0b0b0e);
+  state.scene.fog = new THREE.FogExp2(0x0b0b0e, 0.014);
+
   state.camera = new THREE.PerspectiveCamera(
-    50,
+    48,
     window.innerWidth / window.innerHeight,
     1,
     1000,
   );
-  state.camera.position.set(0, 0, 0);
+  state.camera.position.set(0, 16, 19);
   state.camera.lookAt(0, 0, 0);
   state.scene.add(state.camera);
+
   state.renderer = new THREE.WebGLRenderer({ antialias: true });
+  state.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   state.renderer.setSize(window.innerWidth, window.innerHeight);
   state.renderer.shadowMap.enabled = true;
+  state.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   document
     .getElementById("game-container")
     .appendChild(state.renderer.domElement);
   state.renderer.domElement.style.display = "none";
-  state.scene.add(new THREE.AmbientLight(0xffffff, 0.6));
-  const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
-  directionalLight.position.set(-5, 10, 7.5);
+
+  // Moody Bleak Sword-inspired diorama lighting
+  const hemiLight = new THREE.HemisphereLight(0xdce4ff, 0x261018, 0.55);
+  state.scene.add(hemiLight);
+
+  const directionalLight = new THREE.DirectionalLight(0xfff4ea, 1.05);
+  directionalLight.position.set(-6, 15, 9);
   directionalLight.castShadow = true;
+  directionalLight.shadow.mapSize.width = 1024;
+  directionalLight.shadow.mapSize.height = 1024;
+  directionalLight.shadow.camera.near = 2;
+  directionalLight.shadow.camera.far = 45;
+  directionalLight.shadow.camera.left = -12;
+  directionalLight.shadow.camera.right = 12;
+  directionalLight.shadow.camera.top = 12;
+  directionalLight.shadow.camera.bottom = -12;
+  directionalLight.shadow.bias = -0.0005;
   state.scene.add(directionalLight);
+
+  const rimLight = new THREE.DirectionalLight(0x661128, 0.4);
+  rimLight.position.set(8, 6, -10);
+  state.scene.add(rimLight);
+
   createArena();
   createDoors();
   updateDoors();
@@ -80,16 +118,15 @@ function init() {
   initParticles();
   spawnEnemiesForCurrentRoom();
   spawnItemsForCurrentRoom();
+
   window.addEventListener("resize", onWindowResize, false);
   document
     .getElementById("gameOverOverlay")
     .addEventListener("click", restartGame);
+
   if (needsStandalone()) {
     document.getElementById("startModal").innerHTML =
       "Please install as a <span style='color: #c00'>standalone web app</span><br/>Usually this is done via<br/><span style='color: #cc0'>Share -> Add to Home Screen</span>";
-
-    // The new CSS rule makes this line unnecessary
-    // document.getElementsByTagName("canvas")[0].style.display = "none";
     return;
   } else {
     document.getElementById("startModal").addEventListener("click", startGame);
@@ -98,61 +135,64 @@ function init() {
   setupControls();
   updateUI();
   updateCameraZoom();
+
+  state.cameraTargetPos
+    .set(
+      state.player.position.x * 0.42 + state.cameraOffset.x,
+      state.cameraOffset.y,
+      state.player.position.z * 0.42 + state.cameraOffset.z,
+    );
+  state.cameraLookTarget.set(
+    state.player.position.x * 0.42,
+    0,
+    state.player.position.z * 0.42,
+  );
+  state.camera.position.copy(state.cameraTargetPos);
+  state.camera.lookAt(state.cameraLookTarget);
+
   state.renderer.render(state.scene, state.camera);
 }
 
-// In game.js, replace the entire updateDoors function with this:
-
 function updateDoors() {
-  const LOCKED_COLOR = 0x888888;
-  const OPEN_COLOR = 0xffff00; // Yellow
+  const LOCKED_COLOR = 0x555560;
+  const LOCKED_EMISSIVE = 0x111116;
+  const OPEN_COLOR = 0xffdd33;
+  const OPEN_EMISSIVE = 0x553800;
 
   const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
-
   const targetColor = room.cleared ? OPEN_COLOR : LOCKED_COLOR;
+  const targetEmissive = room.cleared ? OPEN_EMISSIVE : LOCKED_EMISSIVE;
 
   const { x, y } = state.currentRoom;
   const grid = state.map.grid;
-
   const hasNeighbor = (nx, ny) => grid[ny] && grid[ny][nx];
-  for (let doorName in state.doors) {
-    if (doorName === "special") continue;
-    state.doors[doorName].material.color.setHex(LOCKED_COLOR);
-  }
-  // North
-  state.doors.north.visible = hasNeighbor(x, y - 1);
-  if (state.doors.north.visible)
-    state.doors.north.material.color.setHex(targetColor);
 
-  // South
-  state.doors.south.visible = hasNeighbor(x, y + 1);
-  if (state.doors.south.visible)
-    state.doors.south.material.color.setHex(targetColor);
+  const applyDoor = (door, visible) => {
+    door.visible = visible;
+    if (visible) {
+      door.material.color.setHex(targetColor);
+      if (door.material.emissive) {
+        door.material.emissive.setHex(targetEmissive);
+      }
+      door.material.opacity = room.cleared ? 0.85 : 0.45;
+    }
+  };
 
-  // West
-  state.doors.west.visible = hasNeighbor(x - 1, y);
-  if (state.doors.west.visible)
-    state.doors.west.material.color.setHex(targetColor);
+  applyDoor(state.doors.north, Boolean(hasNeighbor(x, y - 1)));
+  applyDoor(state.doors.south, Boolean(hasNeighbor(x, y + 1)));
+  applyDoor(state.doors.west, Boolean(hasNeighbor(x - 1, y)));
+  applyDoor(state.doors.east, Boolean(hasNeighbor(x + 1, y)));
 
-  // East
-  state.doors.east.visible = hasNeighbor(x + 1, y);
-  if (state.doors.east.visible)
-    state.doors.east.material.color.setHex(targetColor);
-
-  // Special door
   const allClear = state.map.grid.flat().every((r) => r === null || r.cleared);
-  state.doors.special.visible = false;
-  if (allClear && room.isLast) {
-    state.doors.special.visible = true;
-  }
+  state.doors.special.visible = Boolean(allClear && room.isLast);
 }
 
 function startGame() {
+  sound.unlock();
   document.getElementById("startModal").style.display = "none";
-  // Show the canvas now that the game is starting
   document.querySelector("#game-container canvas").style.display = "block";
   state.gameState = "playing";
-  state.clock.start();
+  state.lastFrameTime = performance.now() / 1000;
   animate();
 }
 
@@ -165,12 +205,21 @@ function updateBullets(deltaTime) {
     bullet.mesh.position.add(state.reusableVector1);
     const pos = bullet.mesh.position;
 
+    // Arena wall collision
     if (
       pos.x > CONSTANTS.ARENA_WIDTH / 2 ||
       pos.x < -CONSTANTS.ARENA_WIDTH / 2 ||
       pos.z > CONSTANTS.ARENA_DEPTH / 2 ||
       pos.z < -CONSTANTS.ARENA_DEPTH / 2
     ) {
+      bullet.destroy();
+      state.bullets.splice(i, 1);
+      continue;
+    }
+
+    // Cover obstacle collision
+    if (pointHitsObstacle(pos, CONSTANTS.BULLET_SIZE * 0.65)) {
+      createImpactFlare(pos);
       bullet.destroy();
       state.bullets.splice(i, 1);
       continue;
@@ -186,39 +235,63 @@ function updateBullets(deltaTime) {
     }
 
     if (bullet.isReflected || bullet.fromPlayer) {
-      // Logic for player's own bullets or reflected bullets
       for (let j = state.enemies.length - 1; j >= 0; j--) {
         const enemy = state.enemies[j];
-        if (pos.distanceTo(enemy.mesh.position) < CONSTANTS.PLAYER_SIZE) {
-          processEnemyHit(enemy, j, CONSTANTS.PLAYER_DAMAGE);
+        const hitRadius = enemy.radius + CONSTANTS.BULLET_SIZE * 1.4;
+        const dx = pos.x - enemy.mesh.position.x;
+        const dz = pos.z - enemy.mesh.position.z;
+        if (dx * dx + dz * dz < hitRadius * hitRadius) {
+          const hitDir = bullet.velocity.clone().normalize();
+          processEnemyHit(
+            enemy,
+            j,
+            CONSTANTS.PLAYER_DAMAGE,
+            hitDir,
+            bullet.isReflected,
+          );
           bullet.destroy();
           state.bullets.splice(i, 1);
           break;
         }
       }
     } else {
-      // Logic for enemy bullets
-      if (
-        state.shieldTimer > 0 &&
-        pos.distanceTo(state.player.position) < CONSTANTS.SHIELD_RADIUS
-      ) {
+      const dx = pos.x - state.player.position.x;
+      const dz = pos.z - state.player.position.z;
+      const distXZ = Math.hypot(dx, dz);
+
+      if (state.shieldTimer > 0 && distXZ < CONSTANTS.SHIELD_RADIUS) {
         bullet.isReflected = true;
         bullet.velocity
           .negate()
           .multiplyScalar(CONSTANTS.REFLECTED_BULLET_SPEED_MULTIPLIER);
-        bullet.mesh.material.color.setHex(0x00aaff);
-        bullet.light.color.setHex(0x00aaff);
+        bullet.mesh.material.color.setHex(0x00ccff);
+        bullet.light.color.setHex(0x00ccff);
+        const newDir = bullet.velocity.clone().normalize();
+        bullet.mesh.quaternion.setFromUnitVectors(
+          new THREE.Vector3(0, 1, 0),
+          newDir,
+        );
+        createImpactFlare(pos);
+        state.playerEnergy = Math.min(
+          CONSTANTS.PLAYER_MAX_ENERGY,
+          state.playerEnergy + CONSTANTS.PARRY_ENERGY_REWARD,
+        );
+        triggerHitstop(CONSTANTS.HITSTOP_PARRY);
+        startScreenShake(CONSTANTS.SCREEN_SHAKE_INTENSITY * 1.2, 0.12, newDir);
+        sound.playParry();
       } else if (
-        pos.distanceTo(state.player.position) <
-        (0.5 * CONSTANTS.PLAYER_SIZE) / 2 + CONSTANTS.BULLET_SIZE / 2
+        distXZ < (0.5 * CONSTANTS.PLAYER_SIZE) / 2 + CONSTANTS.BULLET_SIZE / 2 &&
+        !isPlayerDashInvulnerable()
       ) {
         if (state.playerInvincibilityTimer <= 0) {
           state.playerHealth--;
           state.playerInvincibilityTimer =
             CONSTANTS.PLAYER_INVINCIBILITY_DURATION;
-          state.player.material.color.setHex(0x555555);
+          setPlayerBodyColor(0x555555);
           createPlayerHitExplosion(state.player.position);
-          startHardScreenShake();
+          triggerHitstop(CONSTANTS.HITSTOP_PLAYER_HIT);
+          startHardScreenShake(bullet.velocity.clone().normalize());
+          sound.playPlayerHit();
           state.arenaBorderFlashTimer = CONSTANTS.ARENA_BORDER_FLASH_DURATION;
           updateUI();
           if (state.playerHealth <= 0 && state.gameState === "playing") {
@@ -236,17 +309,293 @@ function updateBullets(deltaTime) {
   }
 }
 
+function updateHoldStanceVisuals() {
+  if (!state.startCoords || state.isDashing || state.isAttacking) {
+    if (state.isHolding) {
+      state.isHolding = false;
+      state.isHardCharging = false;
+      state.attackRangeIndicator.visible = false;
+      state.aimIndicator.visible = false;
+      updatePlayerHealthColor();
+    }
+    return;
+  }
+
+  const holdTime = performance.now() / 1000 - state.holdStartTime;
+  const useShotgun = state.hasShotgun && state.shotgunAmmo > 0;
+  const normalCost = useShotgun
+    ? CONSTANTS.ENERGY_COST_SHOTGUN
+    : CONSTANTS.ENERGY_COST_ATTACK;
+  const canAttack = state.playerEnergy >= normalCost;
+  const canHardAttack = state.playerEnergy >= CONSTANTS.ENERGY_COST_HARD_ATTACK;
+
+  if (holdTime > CONSTANTS.HOLD_DURATION_MS / 1000) {
+    if (!state.isHolding) {
+      state.isHolding = true;
+      if (canAttack) {
+        sound.playChargeReady(false);
+      }
+    }
+
+    // Enter hard charge only when energy actually supports it
+    if (
+      holdTime > CONSTANTS.LONG_HOLD_DURATION_MS / 1000 &&
+      canHardAttack &&
+      !state.isHardCharging
+    ) {
+      state.isHardCharging = true;
+      sound.playChargeReady(true);
+      if (state.playerVisual) {
+        state.playerVisual.scale.set(1.22, 0.72, 1.22);
+      }
+    } else if (!canHardAttack) {
+      state.isHardCharging = false;
+    }
+
+    // Live color updates as stamina regenerates during hold
+    let stanceColor = 0xff5500; // Low energy orange
+    if (state.isHardCharging) {
+      stanceColor = 0xff44cc;
+    } else if (canAttack) {
+      stanceColor = useShotgun ? 0xffaa33 : 0x00ccff;
+    }
+
+    if (state.playerInvincibilityTimer <= 0) {
+      setPlayerBodyColor(stanceColor);
+    }
+
+    state.attackRangeIndicator.material.color.setHex(stanceColor);
+    state.attackRangeIndicator.position.set(
+      state.player.position.x,
+      0.03,
+      state.player.position.z,
+    );
+    state.attackRangeIndicator.visible = true;
+
+    // Live directional aim arrow + player facing
+    if (state.hasAimDirection) {
+      const aimAngle = Math.atan2(state.aimDirection.x, state.aimDirection.z);
+      state.targetQuaternion.setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        aimAngle,
+      );
+      state.player.quaternion.slerp(state.targetQuaternion, 0.35);
+
+      const rangeLen =
+        useShotgun && !state.isHardCharging
+          ? CONSTANTS.SHOTGUN_DISTANCE
+          : CONSTANTS.ATTACK_DISTANCE;
+      const scaleRatio = rangeLen / CONSTANTS.ATTACK_DISTANCE;
+      state.aimIndicator.position.set(
+        state.player.position.x,
+        0,
+        state.player.position.z,
+      );
+      state.aimIndicator.rotation.y = aimAngle;
+      state.aimIndicator.scale.set(
+        state.isHardCharging ? 1.35 : 1.0,
+        1,
+        scaleRatio,
+      );
+      state.aimArrowLine.material.color.setHex(stanceColor);
+      state.aimArrowHead.material.color.setHex(stanceColor);
+      state.aimIndicator.visible = true;
+    } else {
+      state.aimIndicator.visible = false;
+    }
+  }
+}
+
+function updatePlayerVisualKinematics(deltaTime) {
+  if (!state.playerVisual) return;
+
+  // Smooth, continuous kinematics driven by velocity/phase (zero abrupt end-of-dash pops!)
+  let targetScaleX = 1;
+  let targetScaleY = 1;
+  let targetScaleZ = 1;
+  let targetLean = 0;
+  let targetHopY = 0;
+
+  if (state.isDashing) {
+    const t = Math.min(1, state.dashElapsed / CONSTANTS.DASH_DURATION);
+    const speedFactor = Math.min(1, dashSpeedCurve(t) / 1.28);
+    targetLean = 0.3 * speedFactor;
+    targetHopY = Math.sin(t * Math.PI) * 0.16;
+    targetScaleX = 1 - 0.12 * speedFactor;
+    targetScaleY = 1 - 0.1 * speedFactor;
+    targetScaleZ = 1 + 0.22 * speedFactor;
+  } else if (state.isAttacking) {
+    const lt = Math.min(
+      1,
+      state.attackLungeElapsed / CONSTANTS.ATTACK_LUNGE_DURATION,
+    );
+    const speedFactor = Math.min(1, dashSpeedCurve(lt) / 1.28);
+    targetLean = 0.34 * speedFactor;
+    targetHopY = Math.sin(lt * Math.PI) * 0.1;
+    targetScaleX = 1 - 0.12 * speedFactor;
+    targetScaleY = 1 - 0.1 * speedFactor;
+    targetScaleZ = 1 + 0.24 * speedFactor;
+  } else if (state.isHolding) {
+    targetScaleX = state.isHardCharging ? 1.14 : 1.08;
+    targetScaleY = state.isHardCharging ? 0.76 : 0.84;
+    targetScaleZ = state.isHardCharging ? 1.14 : 1.08;
+    targetLean = state.hasAimDirection ? 0.12 : 0;
+  } else {
+    // Subtle idle settling during residual slide
+    const slideFactor = Math.min(1, state.playerResidualVelocity.length() / 5);
+    targetLean = 0.08 * slideFactor;
+  }
+
+  const spring = 1 - Math.exp(-20 * deltaTime);
+  state.playerVisual.scale.x +=
+    (targetScaleX - state.playerVisual.scale.x) * spring;
+  state.playerVisual.scale.y +=
+    (targetScaleY - state.playerVisual.scale.y) * spring;
+  state.playerVisual.scale.z +=
+    (targetScaleZ - state.playerVisual.scale.z) * spring;
+
+  const baseFeetY = -0.5 * CONSTANTS.PLAYER_SIZE;
+  state.playerVisual.position.y +=
+    (baseFeetY + targetHopY - state.playerVisual.position.y) * spring;
+
+  state.playerLeanAngle += (targetLean - state.playerLeanAngle) * spring;
+  state.playerVisual.rotation.x = state.playerLeanAngle;
+
+  // Subtle i-frame glow shimmer while dash-invulnerable
+  if (state.playerInvincibilityTimer <= 0 && !state.isHolding) {
+    if (isPlayerDashInvulnerable()) {
+      setPlayerEmissive(0x114466);
+    } else {
+      setPlayerEmissive(0x000000);
+    }
+  }
+}
+
+function updateCamera(deltaTime, snap = false) {
+  // Composed Bleak Sword-style diorama framing:
+  // tracks ~42% of player offset so the whole stone arena stays grounded & readable
+  const anchorX = state.player.position.x * 0.42;
+  const anchorZ = state.player.position.z * 0.42;
+
+  // Smoothly damped subtle lead (never snaps back abruptly when a dash ends!)
+  let leadX = 0;
+  let leadZ = 0;
+  if (state.isHolding && state.hasAimDirection) {
+    leadX = state.aimDirection.x * 0.45;
+    leadZ = state.aimDirection.z * 0.45;
+  } else if (state.isAttacking) {
+    leadX = state.attackDirection.x * 0.35;
+    leadZ = state.attackDirection.z * 0.35;
+  } else if (state.isDashing) {
+    leadX = state.dashDirection.x * 0.25;
+    leadZ = state.dashDirection.z * 0.25;
+  }
+
+  if (snap) {
+    state.cameraLead.set(leadX, 0, leadZ);
+  } else {
+    const leadSmooth = 1 - Math.exp(-5.5 * deltaTime);
+    state.cameraLead.x += (leadX - state.cameraLead.x) * leadSmooth;
+    state.cameraLead.z += (leadZ - state.cameraLead.z) * leadSmooth;
+  }
+
+  const desiredPos = state.reusableVector1.set(
+    anchorX + state.cameraOffset.x + state.cameraLead.x,
+    state.cameraOffset.y,
+    anchorZ + state.cameraOffset.z + state.cameraLead.z,
+  );
+
+  const desiredLook = state.reusableVector2.set(
+    anchorX + state.cameraLead.x * 0.5,
+    0,
+    anchorZ + state.cameraLead.z * 0.5,
+  );
+
+  if (snap) {
+    state.cameraTargetPos.copy(desiredPos);
+    state.cameraLookTarget.copy(desiredLook);
+  } else {
+    const smooth = 1 - Math.exp(-CONSTANTS.CAMERA_SMOOTHING * deltaTime);
+    state.cameraTargetPos.lerp(desiredPos, smooth);
+    state.cameraLookTarget.lerp(desiredLook, smooth);
+  }
+
+  // Decay directional kick
+  state.shakeKick.multiplyScalar(Math.exp(-18 * deltaTime));
+
+  state.camera.position.copy(state.cameraTargetPos).add(state.shakeKick);
+
+  // Crisp decaying camera-space trauma shake
+  if (state.screenShakeTimer > 0) {
+    state.screenShakeTimer = Math.max(0, state.screenShakeTimer - deltaTime);
+    const ratio =
+      state.screenShakeDuration > 0
+        ? state.screenShakeTimer / state.screenShakeDuration
+        : 0;
+    const amp = state.screenShakeIntensity * ratio;
+    state.camera.position.x += (Math.random() - 0.5) * 2 * amp;
+    state.camera.position.y += (Math.random() - 0.5) * 1.4 * amp;
+    state.camera.position.z += (Math.random() - 0.5) * 2 * amp;
+    if (state.screenShakeTimer <= 0) {
+      state.screenShakeIntensity = 0;
+    }
+  }
+
+  state.camera.lookAt(state.cameraLookTarget);
+}
+
+function clampPlayerToArena() {
+  const halfWidth = CONSTANTS.ARENA_WIDTH / 2 - CONSTANTS.PLAYER_RADIUS;
+  const halfDepth = CONSTANTS.ARENA_DEPTH / 2 - CONSTANTS.PLAYER_RADIUS;
+  let hitWall = false;
+  if (
+    state.player.position.x > halfWidth ||
+    state.player.position.x < -halfWidth
+  ) {
+    state.player.position.x = Math.max(
+      -halfWidth,
+      Math.min(halfWidth, state.player.position.x),
+    );
+    hitWall = true;
+  }
+  if (
+    state.player.position.z > halfDepth ||
+    state.player.position.z < -halfDepth
+  ) {
+    state.player.position.z = Math.max(
+      -halfDepth,
+      Math.min(halfDepth, state.player.position.z),
+    );
+    hitWall = true;
+  }
+  return hitWall;
+}
+
 function animate() {
   if (state.gameState === "paused") return;
   requestAnimationFrame(animate);
   if (state.gameState === "gameOver") return;
 
-  const deltaTime = state.clock.getDelta();
+  // Pure monotonic wall-clock delta (avoids THREE.Clock.getElapsedTime stealing delta!)
+  const now = performance.now() / 1000;
+  const rawDeltaTime = state.lastFrameTime
+    ? Math.min(Math.max(0, now - state.lastFrameTime), 0.05)
+    : 1 / 60;
+  state.lastFrameTime = now;
 
-  // === START: TRANSITION LOGIC ===
+  // Hitstop freeze-frame: pause simulation while camera shake jitters cleanly
+  if (state.hitstopTimer > 0) {
+    state.hitstopTimer = Math.max(0, state.hitstopTimer - rawDeltaTime);
+    updateCamera(rawDeltaTime);
+    state.renderer.render(state.scene, state.camera);
+    return;
+  }
+
+  const deltaTime = rawDeltaTime;
+
+  // === ROOM TRANSITION LOGIC ===
   if (state.isTransitioning) {
     state.transitionTimer -= deltaTime;
-    // At the halfway point (screen is black), swap the room
     if (
       state.transitionTimer <= TRANSITION_DURATION / 2 &&
       state.nextRoomData
@@ -256,6 +605,7 @@ function animate() {
         state.map.generate(15);
         state.currentRoom = { x: 5, y: 5 };
         clearEnemiesAndBullets();
+        clearItems();
         const newRoom =
           state.map.grid[state.currentRoom.y][state.currentRoom.x];
         loadSplattersForRoom(newRoom);
@@ -268,7 +618,8 @@ function animate() {
         moveRoom(dx, dy);
         state.player.position.copy(newPlayerPos);
       }
-      state.nextRoomData = null; // Clear data after use
+      state.nextRoomData = null;
+      updateCamera(deltaTime, true);
       document.getElementById("transitionOverlay").style.opacity = "0";
     }
 
@@ -276,38 +627,46 @@ function animate() {
       state.isTransitioning = false;
     }
 
-    // Still render the scene, but skip all game logic below
     state.renderer.render(state.scene, state.camera);
     return;
   }
+
   updateSwordTrail(deltaTime);
   updateExplosionParticles(deltaTime);
   updateSplatters(deltaTime);
+  updateDashGhosts(deltaTime);
 
   if (state.gameState === "playerDying") {
     state.gameOverTimer -= deltaTime;
     if (state.gameOverTimer <= 0) {
       gameOver();
     }
+    updateCamera(deltaTime);
+    state.renderer.render(state.scene, state.camera);
+    return;
   }
 
   if (state.gameState === "playing") {
-    state.playerEnergy = Math.min(
-      state.playerEnergy + CONSTANTS.ENERGY_REGEN_RATE * deltaTime,
-      CONSTANTS.PLAYER_MAX_ENERGY,
-    );
-
-    const cooldownBar = document.getElementById("cooldownBar");
-    if (cooldownBar) {
-      const energyPercentage =
-        (state.playerEnergy / CONSTANTS.PLAYER_MAX_ENERGY) * 100;
-      cooldownBar.style.width = `${energyPercentage}%`;
+    // Stamina regen with brief post-spend delay
+    if (state.energyRegenDelayTimer > 0) {
+      state.energyRegenDelayTimer = Math.max(
+        0,
+        state.energyRegenDelayTimer - deltaTime,
+      );
+    } else {
+      state.playerEnergy = Math.min(
+        state.playerEnergy + CONSTANTS.ENERGY_REGEN_RATE * deltaTime,
+        CONSTANTS.PLAYER_MAX_ENERGY,
+      );
     }
 
-    // Energy Indicators Logic
-    const mainAttackCost = state.hasShotgun
-      ? CONSTANTS.ENERGY_COST_SHOTGUN
-      : CONSTANTS.ENERGY_COST_ATTACK;
+    updateEnergyBar();
+
+    // Foot energy readiness rings
+    const mainAttackCost =
+      state.hasShotgun && state.shotgunAmmo > 0
+        ? CONSTANTS.ENERGY_COST_SHOTGUN
+        : CONSTANTS.ENERGY_COST_ATTACK;
 
     if (state.playerEnergy >= CONSTANTS.ENERGY_COST_SHIELD) {
       state.shieldIndicator.visible = true;
@@ -328,11 +687,17 @@ function animate() {
     }
 
     if (state.attackCooldownTimer > 0) {
-      state.attackCooldownTimer -= deltaTime;
+      state.attackCooldownTimer = Math.max(
+        0,
+        state.attackCooldownTimer - deltaTime,
+      );
     }
 
     if (state.shieldTimer > 0) {
       state.shieldTimer -= deltaTime;
+      // Subtle shield pulse decay
+      const sRatio = Math.max(0, state.shieldTimer / CONSTANTS.SHIELD_DURATION);
+      state.shield.material.uniforms.uOpacity.value = 0.35 + 0.65 * sRatio;
       if (state.shieldTimer <= 0) {
         state.shield.visible = false;
       }
@@ -341,57 +706,19 @@ function animate() {
     if (state.arenaBorderFlashTimer > 0) {
       state.arenaBorderFlashTimer -= deltaTime;
       if (state.arenaBorderFlashTimer <= 0) {
-        state.arenaBounds.material.color.setHex(0xff0000); // Revert to red
-      } else if (
-        state.arenaBorderFlashTimer > 0 &&
-        state.arenaBounds.material.color.getHex() === 0xff0000
-      ) {
-        state.arenaBounds.material.color.setHex(0xffffff); // Set to white
+        state.arenaBounds.material.color.setHex(0xcc1122);
+      } else {
+        state.arenaBounds.material.color.setHex(0xffffff);
       }
     }
 
-    if (state.screenShakeTimer > 0) {
-      const shakeX =
-        (Math.random() - 0.5) * 2 * CONSTANTS.SCREEN_SHAKE_INTENSITY;
-      const shakeY =
-        (Math.random() - 0.5) * 2 * CONSTANTS.SCREEN_SHAKE_INTENSITY;
-      document.getElementById("game-container").style.transform =
-        `translate(${shakeX}px, ${shakeY}px)`;
-      state.screenShakeTimer -= deltaTime;
-      if (state.screenShakeTimer <= 0) {
-        document.getElementById("game-container").style.transform =
-          `translate(0, 0)`;
-      }
-    }
+    // Consume any buffered input as soon as player is eligible
+    consumeBufferedAction();
 
-    if (state.startCoords && !state.isDashing && !state.isAttacking) {
-      const holdTime = state.clock.getElapsedTime() - state.holdStartTime;
-      if (
-        holdTime > CONSTANTS.LONG_HOLD_DURATION_MS / 1000 &&
-        !state.isHardCharging
-      ) {
-        state.isHardCharging = true;
-        state.attackRangeIndicator.material.color.setHex(0xffaaff); // Pink/purple
-      } else if (
-        holdTime > CONSTANTS.HOLD_DURATION_MS / 1000 &&
-        !state.isHolding
-      ) {
-        const canAttack = state.playerEnergy >= CONSTANTS.ENERGY_COST_ATTACK;
-        state.isHolding = true;
-        if (state.playerInvincibilityTimer <= 0) {
-          state.player.material.color.setHex(canAttack ? 0x00aaff : 0xff6600);
-        }
-        state.attackRangeIndicator.material.color.setHex(canAttack ? 0x00aaff : 0xff6600);
-        state.attackRangeIndicator.position.set(
-          state.player.position.x,
-          0.01,
-          state.player.position.z,
-        );
-        state.attackRangeIndicator.material.opacity = 1.0;
-        state.attackRangeIndicator.visible = true;
-      }
-    }
+    // Hold-to-aim visuals
+    updateHoldStanceVisuals();
 
+    // Update entities
     state.enemies.forEach((enemy) =>
       enemy.update(deltaTime, state.player.position),
     );
@@ -402,241 +729,316 @@ function animate() {
     handleRoomTransitions();
     handleItemCollisions();
 
-    let wallCollision = false;
+    // === SMOOTH FLUID DASH KINEMATICS ===
     if (state.isDashing) {
+      if (state.dashRefineTimer > 0) {
+        state.dashRefineTimer = Math.max(0, state.dashRefineTimer - deltaTime);
+      }
+
       state.player.quaternion.slerp(
         state.targetQuaternion,
-        deltaTime * CONSTANTS.PLAYER_ROTATION_SPEED,
+        Math.min(1, deltaTime * CONSTANTS.PLAYER_ROTATION_SPEED),
       );
-      const moveDistance = CONSTANTS.DASH_SPEED * deltaTime;
+      state.dashElapsed += deltaTime;
+      const t = Math.min(1, state.dashElapsed / CONSTANTS.DASH_DURATION);
+      const eased = dashCurve(t);
+      const stepDist = (eased - state.dashPrevProgress) * CONSTANTS.DASH_DISTANCE;
+      state.dashPrevProgress = eased;
+
+      if (t >= 0.38 && state.dashDustSpawned === 0) {
+        state.dashDustSpawned = 1;
+        createDashDust(state.player.position, state.dashDirection, 2);
+      }
+
+      // Fading afterimage trail during brisk core of dash
+      state.dashGhostTimer -= deltaTime;
+      if (state.dashGhostTimer <= 0 && t < 0.78) {
+        state.dashGhostTimer = 0.045;
+        spawnDashGhost(state.player.position, state.player.quaternion, 0x99ccff);
+      }
+
       const movementVector = state.dashDirection
         .clone()
-        .multiplyScalar(moveDistance);
+        .multiplyScalar(stepDist);
+      const { blockedHeadOn } = handleObstacleCollision(
+        state.player,
+        movementVector,
+        state.obstacles,
+        CONSTANTS.PLAYER_RADIUS,
+      );
+      const hitArenaWall = clampPlayerToArena();
 
-      handleObstacleCollision(state.player, movementVector, state.obstacles);
-
-      // If movementVector is now zero, the dash hit a wall. Stop it.
-      if (movementVector.lengthSq() === 0) {
+      if (blockedHeadOn || hitArenaWall) {
         stopDash(false);
-      }
-
-      if (
-        state.player.position.distanceToSquared(state.dashStartPosition) >=
-        CONSTANTS.DASH_DISTANCE * CONSTANTS.DASH_DISTANCE
-      ) {
+      } else if (t >= 1) {
         stopDash(true);
+      } else {
+        // Allow seamless dash/attack chaining in the tail window
+        consumeBufferedAction();
       }
     }
 
-    // === REPLACEMENT FOR ATTACK LOGIC ===
+    // === SYNCED ATTACK LUNGE + SWORD ARC ===
     if (state.isAttacking) {
-      const moveDistance = CONSTANTS.ATTACK_SPEED * deltaTime;
-      const movementVector = state.attackDirection
-        .clone()
-        .multiplyScalar(moveDistance);
-
-      handleObstacleCollision(state.player, movementVector, state.obstacles);
-
-      // If movementVector is now zero, the attack hit a wall.
-      if (movementVector.lengthSq() === 0) {
-        // This check is used later to stop the sword animation
-        wallCollision = true;
-      }
+      state.lastPlayerPosition.copy(state.player.position);
 
       if (
-        state.player.position.distanceToSquared(state.attackStartPosition) >=
-        CONSTANTS.ATTACK_DISTANCE * CONSTANTS.ATTACK_DISTANCE
+        !state.attackLungeBlocked &&
+        state.attackLungeElapsed < CONSTANTS.ATTACK_LUNGE_DURATION
       ) {
-        const finalPosition = state.attackStartPosition
+        state.attackLungeElapsed += deltaTime;
+        const lt = Math.min(
+          1,
+          state.attackLungeElapsed / CONSTANTS.ATTACK_LUNGE_DURATION,
+        );
+        const eased = dashCurve(lt);
+        const stepDist =
+          (eased - state.attackPrevProgress) * CONSTANTS.ATTACK_DISTANCE;
+        state.attackPrevProgress = eased;
+
+        state.dashGhostTimer -= deltaTime;
+        if (state.dashGhostTimer <= 0 && lt < 0.8) {
+          state.dashGhostTimer = 0.045;
+          spawnDashGhost(
+            state.player.position,
+            state.player.quaternion,
+            state.isHardAttack ? 0xff55cc : 0x55ccff,
+          );
+        }
+
+        const movementVector = state.attackDirection
           .clone()
-          .addScaledVector(state.attackDirection, CONSTANTS.ATTACK_DISTANCE);
-        state.player.position.copy(finalPosition);
-      }
-    }
-    const halfPlayerWidth = (0.5 * CONSTANTS.PLAYER_SIZE) / 2;
-    const halfWidth = CONSTANTS.ARENA_WIDTH / 2 - halfPlayerWidth;
-    const halfDepth = CONSTANTS.ARENA_DEPTH / 2 - halfPlayerWidth;
-    if (
-      state.player.position.x > halfWidth ||
-      state.player.position.x < -halfWidth ||
-      state.player.position.z > halfDepth ||
-      state.player.position.z < -halfDepth
-    ) {
-      state.player.position.x = Math.max(
-        -halfWidth,
-        Math.min(halfWidth, state.player.position.x),
-      );
-      state.player.position.z = Math.max(
-        -halfDepth,
-        Math.min(halfDepth, state.player.position.z),
-      );
-      wallCollision = true;
-    }
-
-    if (wallCollision) {
-      if (state.isDashing) stopDash(false);
-      if (state.isAttacking) {
-        state.attackStartPosition.copy(state.player.position);
-      }
-    }
-
-    const playerMovementFinished =
-      !state.isAttacking ||
-      state.player.position.distanceToSquared(state.attackStartPosition) >=
-        CONSTANTS.ATTACK_DISTANCE * CONSTANTS.ATTACK_DISTANCE;
-
-    if (state.isAttacking) {
-      if (!state.sword.visible) {
-        state.sword.visible = true;
-        state.swordRotationTimer = 0;
-      }
-
-      if (state.sword.visible) {
-        state.swordRotationTimer += deltaTime;
-        const progress = Math.min(
-          state.swordRotationTimer / CONSTANTS.SWORD_ARC_DURATION,
-          1,
+          .multiplyScalar(stepDist);
+        const { blockedHeadOn } = handleObstacleCollision(
+          state.player,
+          movementVector,
+          state.obstacles,
+          CONSTANTS.PLAYER_RADIUS,
         );
-        const startAngle = (-2 * Math.PI) / 3;
-        const endAngle = Math.PI / 2;
-        state.swordPivot.rotation.y =
-          startAngle + (endAngle - startAngle) * progress;
-
-        state.reusableVector1.setFromMatrixPosition(state.swordTip.matrixWorld);
-
-        if (state.isFirstSwordFrame) {
-          state.lastSwordTipPosition.copy(state.reusableVector1);
-          state.isFirstSwordFrame = false;
+        const hitArenaWall = clampPlayerToArena();
+        if (blockedHeadOn || hitArenaWall) {
+          state.attackLungeBlocked = true;
+        } else if (lt >= 1) {
+          state.playerResidualVelocity
+            .copy(state.attackDirection)
+            .multiplyScalar(CONSTANTS.ATTACK_EXIT_SPEED);
         }
+      }
 
-        const distance = state.lastSwordTipPosition.distanceTo(
-          state.reusableVector1,
+      state.swordRotationTimer += deltaTime;
+      const progress = Math.min(
+        state.swordRotationTimer / CONSTANTS.SWORD_ARC_DURATION,
+        1,
+      );
+      const swingCurve = Math.pow(progress, 0.78);
+      state.swordPivot.rotation.y =
+        CONSTANTS.SWORD_START_ANGLE +
+        (CONSTANTS.SWORD_END_ANGLE - CONSTANTS.SWORD_START_ANGLE) * swingCurve;
+
+      if (state.swordSlashArc) {
+        const baseOpacity = state.isHardAttack ? 0.58 : 0.42;
+        const arcFade = Math.sin(progress * Math.PI);
+        state.swordSlashArc.material.opacity = baseOpacity * (0.25 + 0.75 * arcFade);
+      }
+
+      // Sync world matrices BEFORE reading sword tip position!
+      state.player.updateMatrixWorld(true);
+      const currTipPos = new THREE.Vector3().setFromMatrixPosition(
+        state.swordTip.matrixWorld,
+      );
+
+      if (state.isFirstSwordFrame) {
+        state.lastSwordTipPosition.copy(currTipPos);
+        state.isFirstSwordFrame = false;
+      }
+
+      // Sword trail particles
+      const tipDistance = state.lastSwordTipPosition.distanceTo(currTipPos);
+      const particleSpacing = 0.12;
+      const particlesToSpawn = Math.max(
+        1,
+        Math.ceil(tipDistance / particleSpacing),
+      );
+      const trailColor = state.isHardAttack ? 0xff66dd : 0x88eeff;
+      const interpPos = new THREE.Vector3();
+
+      for (let i = 1; i <= particlesToSpawn; i++) {
+        interpPos.lerpVectors(
+          state.lastSwordTipPosition,
+          currTipPos,
+          i / particlesToSpawn,
         );
-        const particleSpacing = 0.1;
-        const particlesToSpawn = Math.max(
-          1,
-          Math.ceil(distance / particleSpacing),
+        const particle =
+          state.swordTrailParticles[state.nextTrailParticleIndex];
+        particle.mesh.position.copy(interpPos);
+        particle.mesh.material.color.setHex(trailColor);
+        particle.lifetime = CONSTANTS.TRAIL_PARTICLE_LIFETIME;
+        particle.mesh.visible = true;
+        state.nextTrailParticleIndex =
+          (state.nextTrailParticleIndex + 1) % CONSTANTS.TRAIL_PARTICLE_COUNT;
+      }
+
+      // Sword bullet reflection (checks both tip sweep and full blade segment)
+      const bladeRadiusSq = (CONSTANTS.PLAYER_SIZE * 1.05) ** 2;
+      for (let j = state.bullets.length - 1; j >= 0; j--) {
+        const bullet = state.bullets[j];
+        if (bullet.isReflected || bullet.fromPlayer) continue;
+
+        const bulletPos = bullet.mesh.position;
+        const tipDistSq = pointToSegmentDistanceSq(
+          { x: bulletPos.x, z: bulletPos.z },
+          {
+            x: state.lastSwordTipPosition.x,
+            z: state.lastSwordTipPosition.z,
+          },
+          { x: currTipPos.x, z: currTipPos.z },
+        );
+        const bladeDistSq = pointToSegmentDistanceSq(
+          { x: bulletPos.x, z: bulletPos.z },
+          { x: state.player.position.x, z: state.player.position.z },
+          { x: currTipPos.x, z: currTipPos.z },
         );
 
-        for (let i = 1; i <= particlesToSpawn; i++) {
-          const interpolationFactor = i / particlesToSpawn;
-          state.reusableVector2.lerpVectors(
-            state.lastSwordTipPosition,
-            state.reusableVector1,
-            interpolationFactor,
+        if (tipDistSq <= bladeRadiusSq || bladeDistSq <= bladeRadiusSq) {
+          bullet.isReflected = true;
+          bullet.mesh.material.color.setHex(0x00ccff);
+          bullet.light.color.setHex(0x00ccff);
+
+          const slashNormal = new THREE.Vector3(
+            -state.attackDirection.z,
+            0,
+            state.attackDirection.x,
+          );
+          const incomingVelocity = bullet.velocity.clone();
+          incomingVelocity.reflect(slashNormal);
+          bullet.velocity
+            .copy(incomingVelocity)
+            .multiplyScalar(-CONSTANTS.REFLECTED_BULLET_SPEED_MULTIPLIER);
+
+          const newDir = bullet.velocity.clone().normalize();
+          bullet.mesh.quaternion.setFromUnitVectors(
+            new THREE.Vector3(0, 1, 0),
+            newDir,
           );
 
-          const particle =
-            state.swordTrailParticles[state.nextTrailParticleIndex];
-          particle.mesh.position.copy(state.reusableVector2);
-          particle.lifetime = CONSTANTS.TRAIL_PARTICLE_LIFETIME;
-          particle.mesh.visible = true;
-          state.nextTrailParticleIndex =
-            (state.nextTrailParticleIndex + 1) % CONSTANTS.TRAIL_PARTICLE_COUNT;
-        }
-
-        state.lastSwordTipPosition.copy(state.reusableVector1);
-
-        for (let j = state.bullets.length - 1; j >= 0; j--) {
-          const bullet = state.bullets[j];
-          if (bullet.isReflected) continue;
-
-          const bulletPos = bullet.mesh.position;
-          const distSq = pointToSegmentDistanceSq(
-            { x: bulletPos.x, z: bulletPos.z },
-            {
-              x: state.lastSwordTipPosition.x,
-              z: state.lastSwordTipPosition.z,
-            },
-            { x: state.reusableVector1.x, z: state.reusableVector1.z },
+          createImpactFlare(bullet.mesh.position);
+          state.playerEnergy = Math.min(
+            CONSTANTS.PLAYER_MAX_ENERGY,
+            state.playerEnergy + CONSTANTS.PARRY_ENERGY_REWARD,
           );
-
-          const slashHitRadiusSq = CONSTANTS.PLAYER_SIZE ** 2;
-
-          if (distSq <= slashHitRadiusSq) {
-            bullet.isReflected = true;
-            startScreenShake();
-            bullet.mesh.material.color.setHex(0x00aaff);
-            bullet.light.color.setHex(0x00aaff);
-
-            const slashNormal = state.reusableVector2.set(
-              -state.attackDirection.z,
-              0,
-              state.attackDirection.x,
-            );
-            const incomingVelocity = state.reusableVector3.copy(
-              bullet.velocity,
-            );
-
-            incomingVelocity.reflect(slashNormal);
-
-            bullet.velocity
-              .copy(incomingVelocity)
-              .multiplyScalar(-CONSTANTS.REFLECTED_BULLET_SPEED_MULTIPLIER);
-
-            createImpactFlare(bullet.mesh.position);
-            const newDirection = state.reusableVector1
-              .copy(bullet.velocity)
-              .normalize();
-            const quaternion = new THREE.Quaternion().setFromUnitVectors(
-              new THREE.Vector3(0, 1, 0),
-              newDirection,
-            );
-            bullet.mesh.quaternion.copy(quaternion);
-          }
+          triggerHitstop(CONSTANTS.HITSTOP_PARRY);
+          startScreenShake(CONSTANTS.SCREEN_SHAKE_INTENSITY * 1.15, 0.12, newDir);
+          sound.playParry();
         }
+      }
 
-        for (let i = state.enemies.length - 1; i >= 0; i--) {
-          const enemy = state.enemies[i];
-          if (state.hitEnemiesInAttack.includes(enemy)) continue;
-          if (
-            enemy.mesh.position.distanceTo(state.reusableVector1) <=
-            CONSTANTS.PLAYER_SIZE
-          ) {
-            processEnemyHit(enemy, i, state.currentAttackDamage);
-          }
-        }
+      // Synced enemy hit detection: swept lunge body + swept blade + blade line
+      const extraBladeRadius = state.isHardAttack ? 0.55 : 0.35;
+      for (let i = state.enemies.length - 1; i >= 0; i--) {
+        const enemy = state.enemies[i];
+        if (state.hitEnemiesInAttack.includes(enemy)) continue;
+        const ep = enemy.mesh.position;
 
-        if (progress >= 1) {
-          stopAttack();
+        const lungeRadiusSq = (CONSTANTS.PLAYER_SIZE * 0.9 + enemy.radius) ** 2;
+        const bladeHitRadiusSq = (enemy.radius + extraBladeRadius) ** 2;
+
+        const lungeDistSq = pointToSegmentDistanceSq(
+          { x: ep.x, z: ep.z },
+          { x: state.lastPlayerPosition.x, z: state.lastPlayerPosition.z },
+          { x: state.player.position.x, z: state.player.position.z },
+        );
+        const bladeDistSq = pointToSegmentDistanceSq(
+          { x: ep.x, z: ep.z },
+          { x: state.player.position.x, z: state.player.position.z },
+          { x: currTipPos.x, z: currTipPos.z },
+        );
+        const tipSweepDistSq = pointToSegmentDistanceSq(
+          { x: ep.x, z: ep.z },
+          {
+            x: state.lastSwordTipPosition.x,
+            z: state.lastSwordTipPosition.z,
+          },
+          { x: currTipPos.x, z: currTipPos.z },
+        );
+
+        if (
+          lungeDistSq <= lungeRadiusSq ||
+          bladeDistSq <= bladeHitRadiusSq ||
+          tipSweepDistSq <= bladeHitRadiusSq
+        ) {
+          processEnemyHit(
+            enemy,
+            i,
+            state.currentAttackDamage,
+            state.attackDirection,
+            state.isHardAttack,
+          );
         }
-      } else if (playerMovementFinished || wallCollision) {
+      }
+
+      state.lastSwordTipPosition.copy(currTipPos);
+
+      // Allow buffered dodge/shield cancels during the recovery tail
+      consumeBufferedAction();
+
+      if (progress >= 1) {
         stopAttack();
       }
     }
+
+    // Smooth residual friction glide after dash/attack (zero hard stop!)
+    if (
+      !state.isDashing &&
+      state.playerResidualVelocity.lengthSq() > 0.005
+    ) {
+      const slideMove = state.playerResidualVelocity
+        .clone()
+        .multiplyScalar(deltaTime);
+      const { blockedHeadOn } = handleObstacleCollision(
+        state.player,
+        slideMove,
+        state.obstacles,
+        CONSTANTS.PLAYER_RADIUS,
+      );
+      const hitWall = clampPlayerToArena();
+      if (blockedHeadOn || hitWall) {
+        state.playerResidualVelocity.set(0, 0, 0);
+      } else {
+        state.playerResidualVelocity.multiplyScalar(
+          Math.exp(-CONSTANTS.PLAYER_FRICTION_DAMPING * deltaTime),
+        );
+      }
+    }
+
+    updatePlayerVisualKinematics(deltaTime);
   }
 
-  state.camera.position.copy(state.player.position);
-  state.camera.position
-    .multiplyScalar(0)
-    .add(state.cameraOffset)
-    .add(state.player.position);
-  state.reusableVector2.copy(state.player.position).multiplyScalar(-0.2);
-  state.reusableVector2.y = 0;
-  state.reusableVector2.z = 0;
-  state.reusableVector2.add(state.player.position);
-  state.camera.lookAt(state.reusableVector2);
+  updateCamera(deltaTime);
   state.renderer.render(state.scene, state.camera);
 }
 
-function stopDash(isDistanceStop = false) {
+function stopDash(handoffMomentum = false) {
   if (!state.isDashing) return;
   state.isDashing = false;
-
-  if (isDistanceStop) {
-    const finalPosition = state.dashStartPosition
-      .clone()
-      .addScaledVector(state.dashDirection, CONSTANTS.DASH_DISTANCE);
-    state.player.position.copy(finalPosition);
+  state.dashRefineTimer = 0;
+  state.dashOriginCoords = null;
+  if (handoffMomentum) {
+    state.playerResidualVelocity
+      .copy(state.dashDirection)
+      .multiplyScalar(CONSTANTS.DASH_EXIT_SPEED);
+  } else {
+    state.playerResidualVelocity.set(0, 0, 0);
   }
-  state.player.quaternion.copy(state.targetQuaternion);
 }
 
 function stopAttack() {
   if (!state.isAttacking) return;
   state.isAttacking = false;
+  state.isHardAttack = false;
   state.sword.visible = false;
+  if (state.swordSlashArc) state.swordSlashArc.visible = false;
   state.swordPivot.rotation.y = 0;
+  state.swordPivot.scale.set(1, 1, 1);
 }
 
 function onWindowResize() {
@@ -646,110 +1048,107 @@ function onWindowResize() {
   updateCameraZoom();
 }
 
-export function processEnemyHit(enemy, index, damage) {
+export function processEnemyHit(
+  enemy,
+  index,
+  damage,
+  hitDirection = null,
+  isHard = false,
+) {
   state.hitEnemiesInAttack.push(enemy);
-  const died = enemy.takeDamage(damage);
-  const wallThreshold = 1.0;
-  const pos = enemy.mesh.position;
+
+  const kbDir = hitDirection
+    ? hitDirection.clone()
+    : enemy.mesh.position.clone().sub(state.player.position);
+  kbDir.y = 0;
+  if (kbDir.lengthSq() > 0.0001) {
+    kbDir.normalize();
+  } else {
+    kbDir.set(0, 0, 1);
+  }
+
+  const kbForce = isHard
+    ? CONSTANTS.ENEMY_KNOCKBACK_HARD
+    : CONSTANTS.ENEMY_KNOCKBACK_NORMAL;
+
+  const died = enemy.takeDamage(damage, kbDir, kbForce, isHard);
+  const wallThreshold = 1.2;
+  const pos = enemy.mesh.position.clone();
+
+  // Directional impact sparks at strike point
+  const sparkPos = pos.clone();
+  sparkPos.y = Math.max(0.5, pos.y);
+  createHitSparks(sparkPos, kbDir, isHard);
 
   if (died) {
-    // Wall splatters for kills
     if (pos.x > CONSTANTS.ARENA_WIDTH / 2 - wallThreshold) {
-      createSplat(
-        pos,
-        CONSTANTS.PLAYER_SIZE * 0.6,
-        5,
-        true,
-        new THREE.Vector3(-1, 0, 0),
-      );
+      createSplat(pos, CONSTANTS.PLAYER_SIZE * 0.6, 4, true, new THREE.Vector3(-1, 0, 0));
     }
     if (pos.x < -CONSTANTS.ARENA_WIDTH / 2 + wallThreshold) {
-      createSplat(
-        pos,
-        CONSTANTS.PLAYER_SIZE * 0.6,
-        5,
-        true,
-        new THREE.Vector3(1, 0, 0),
-      );
+      createSplat(pos, CONSTANTS.PLAYER_SIZE * 0.6, 4, true, new THREE.Vector3(1, 0, 0));
     }
     if (pos.z > CONSTANTS.ARENA_DEPTH / 2 - wallThreshold) {
-      createSplat(
-        pos,
-        CONSTANTS.PLAYER_SIZE * 0.6,
-        5,
-        true,
-        new THREE.Vector3(0, 0, -1),
-      );
+      createSplat(pos, CONSTANTS.PLAYER_SIZE * 0.6, 4, true, new THREE.Vector3(0, 0, -1));
     }
     if (pos.z < -CONSTANTS.ARENA_DEPTH / 2 + wallThreshold) {
-      createSplat(
-        pos,
-        CONSTANTS.PLAYER_SIZE * 0.6,
-        5,
-        true,
-        new THREE.Vector3(0, 0, 1),
-      );
+      createSplat(pos, CONSTANTS.PLAYER_SIZE * 0.6, 4, true, new THREE.Vector3(0, 0, 1));
     }
 
-    enemy.destroy(); // This calls createEnemyExplosion for large floor splatters
+    enemy.destroy(kbDir);
     state.enemies.splice(index, 1);
     state.enemiesKilled++;
-    if (state.enemiesKilled % 10 == 0) {
+
+    // Small stamina burst on kill keeps combat momentum crisp
+    state.playerEnergy = Math.min(
+      CONSTANTS.PLAYER_MAX_ENERGY,
+      state.playerEnergy + CONSTANTS.KILL_ENERGY_REWARD,
+    );
+
+    if (state.enemiesKilled % 10 === 0) {
       state.playerHealth = Math.min(
         state.playerHealth + 1,
         CONSTANTS.PLAYER_HEALTH + 2,
       );
+      updatePlayerHealthColor();
     }
-    startScreenShake();
+
+    triggerHitstop(CONSTANTS.HITSTOP_KILL);
+    startScreenShake(
+      isHard
+        ? CONSTANTS.SCREEN_SHAKE_INTENSITY_HARD
+        : CONSTANTS.SCREEN_SHAKE_INTENSITY * 1.4,
+      0.16,
+      kbDir,
+    );
+    sound.playKill();
     updateUI();
   } else {
-    // Splatters for non-lethal hits
-    state.reusableVector1.copy(enemy.mesh.position);
-    state.reusableVector1.y = 20;
-    createSplat(state.reusableVector1, CONSTANTS.PLAYER_SIZE * 0.2, 3);
+    // Non-lethal blood splatter ON THE FLOOR (fixed old y=20 bug!)
+    const floorPos = new THREE.Vector3(pos.x, 0.02, pos.z);
+    createSplat(floorPos, CONSTANTS.PLAYER_SIZE * 0.35, 3);
 
-    // Smaller wall splatters for non-lethal hits
     if (pos.x > CONSTANTS.ARENA_WIDTH / 2 - wallThreshold) {
-      createSplat(
-        pos,
-        CONSTANTS.PLAYER_SIZE * 0.2,
-        2,
-        true,
-        new THREE.Vector3(-1, 0, 0),
-      );
+      createSplat(pos, CONSTANTS.PLAYER_SIZE * 0.25, 2, true, new THREE.Vector3(-1, 0, 0));
     }
     if (pos.x < -CONSTANTS.ARENA_WIDTH / 2 + wallThreshold) {
-      createSplat(
-        pos,
-        CONSTANTS.PLAYER_SIZE * 0.2,
-        2,
-        true,
-        new THREE.Vector3(1, 0, 0),
-      );
+      createSplat(pos, CONSTANTS.PLAYER_SIZE * 0.25, 2, true, new THREE.Vector3(1, 0, 0));
     }
     if (pos.z > CONSTANTS.ARENA_DEPTH / 2 - wallThreshold) {
-      createSplat(
-        pos,
-        CONSTANTS.PLAYER_SIZE * 0.2,
-        2,
-        true,
-        new THREE.Vector3(0, 0, -1),
-      );
+      createSplat(pos, CONSTANTS.PLAYER_SIZE * 0.25, 2, true, new THREE.Vector3(0, 0, -1));
     }
     if (pos.z < -CONSTANTS.ARENA_DEPTH / 2 + wallThreshold) {
-      createSplat(
-        pos,
-        CONSTANTS.PLAYER_SIZE * 0.2,
-        2,
-        true,
-        new THREE.Vector3(0, 0, 1),
-      );
+      createSplat(pos, CONSTANTS.PLAYER_SIZE * 0.25, 2, true, new THREE.Vector3(0, 0, 1));
     }
 
-    startScreenShake();
-    state.reusableVector2.copy(enemy.mesh.position);
-    state.reusableVector2.y += 2;
-    createImpactFlare(state.reusableVector2);
+    triggerHitstop(isHard ? CONSTANTS.HITSTOP_HARD : CONSTANTS.HITSTOP_NORMAL);
+    startScreenShake(
+      isHard
+        ? CONSTANTS.SCREEN_SHAKE_INTENSITY * 1.45
+        : CONSTANTS.SCREEN_SHAKE_INTENSITY * 0.9,
+      0.12,
+      kbDir,
+    );
+    sound.playHit(isHard);
   }
 }
 
@@ -764,11 +1163,16 @@ function spawnItemsForCurrentRoom() {
   const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
   if (room) {
     room.items.forEach((itemType) => {
-      const position = new THREE.Vector3(
-        (Math.random() - 0.5) * (CONSTANTS.ARENA_WIDTH - 2),
-        0,
-        (Math.random() - 0.5) * (CONSTANTS.ARENA_DEPTH - 2),
-      );
+      // Pick an unobstructed spot
+      let position = new THREE.Vector3(0, 0, 0);
+      for (let attempt = 0; attempt < 10; attempt++) {
+        position.set(
+          (Math.random() - 0.5) * (CONSTANTS.ARENA_WIDTH - 3),
+          0,
+          (Math.random() - 0.5) * (CONSTANTS.ARENA_DEPTH - 3),
+        );
+        if (!pointHitsObstacle(position, 0.8)) break;
+      }
       state.items.push(new Item(position, itemType));
     });
   }
@@ -777,19 +1181,26 @@ function spawnItemsForCurrentRoom() {
 function handleItemCollisions() {
   for (let i = state.items.length - 1; i >= 0; i--) {
     const item = state.items[i];
-    if (
-      state.player.position.distanceTo(item.mesh.position) <
-      CONSTANTS.PLAYER_SIZE
-    ) {
+    const dx = state.player.position.x - item.mesh.position.x;
+    const dz = state.player.position.z - item.mesh.position.z;
+    if (dx * dx + dz * dz < CONSTANTS.PLAYER_SIZE * CONSTANTS.PLAYER_SIZE) {
+      const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
       if (item.type === "health") {
         state.playerHealth = Math.min(
           state.playerHealth + 1,
           CONSTANTS.PLAYER_HEALTH + 2,
         );
+        updatePlayerHealthColor();
       } else if (item.type === "shotgun") {
         state.hasShotgun = true;
         state.shotgunAmmo = CONSTANTS.SHOTGUN_AMMO;
       }
+      if (room && room.items) {
+        const itemIdx = room.items.indexOf(item.type);
+        if (itemIdx !== -1) room.items.splice(itemIdx, 1);
+      }
+      createImpactFlare(item.mesh.position);
+      sound.playPickup();
       item.destroy();
       state.items.splice(i, 1);
       updateUI();
@@ -802,6 +1213,7 @@ function checkRoomCompletion() {
   if (room && !room.cleared && state.enemies.length === 0) {
     room.cleared = true;
     updateDoors();
+    sound.playDoorOpen();
   }
 }
 
@@ -813,7 +1225,7 @@ function handleRoomTransitions() {
 
   if (
     state.doors.special.visible &&
-    state.player.position.distanceTo(state.doors.special.position) < 3.0
+    state.player.position.distanceTo(state.doors.special.position) < 2.8
   ) {
     startRoomTransition(null, null, null);
     return;
@@ -824,24 +1236,19 @@ function handleRoomTransitions() {
   }
 
   const transitionDistanceSq = 2.0 * 2.0;
-  const transitionBuffer = 2.0;
+  const transitionBuffer = 2.1;
 
   const checkDoor = (door, dx, dy, newPosition) => {
     if (!door.visible) return false;
-
-    if (door.material.color.getHex() === 0xffff00) {
-      if (
-        state.player.position.distanceToSquared(door.position) <
-        transitionDistanceSq
-      ) {
-        startRoomTransition(dx, dy, newPosition);
-        return true;
-      }
+    const ddx = state.player.position.x - door.position.x;
+    const ddz = state.player.position.z - door.position.z;
+    if (ddx * ddx + ddz * ddz < transitionDistanceSq) {
+      startRoomTransition(dx, dy, newPosition);
+      return true;
     }
     return false;
   };
 
-  // Going EAST (+x), so appear on the WEST (-x) side of the new room.
   if (
     checkDoor(
       state.doors.east,
@@ -850,12 +1257,11 @@ function handleRoomTransitions() {
       new THREE.Vector3(
         -CONSTANTS.ARENA_WIDTH / 2 + transitionBuffer,
         state.player.position.y,
-        state.player.position.z,
+        0,
       ),
     )
   )
     return;
-  // Going WEST (-x), so appear on the EAST (+x) side of the new room.
   if (
     checkDoor(
       state.doors.west,
@@ -864,33 +1270,31 @@ function handleRoomTransitions() {
       new THREE.Vector3(
         CONSTANTS.ARENA_WIDTH / 2 - transitionBuffer,
         state.player.position.y,
-        state.player.position.z,
+        0,
       ),
     )
   )
     return;
-  // Going SOUTH (+z), so appear on the NORTH (-z) side of the new room.
   if (
     checkDoor(
       state.doors.south,
       0,
       1,
       new THREE.Vector3(
-        state.player.position.x,
+        0,
         state.player.position.y,
         -CONSTANTS.ARENA_DEPTH / 2 + transitionBuffer,
       ),
     )
   )
     return;
-  // Going NORTH (-z), so appear on the SOUTH (+z) side of the new room.
   if (
     checkDoor(
       state.doors.north,
       0,
       -1,
       new THREE.Vector3(
-        state.player.position.x,
+        0,
         state.player.position.y,
         CONSTANTS.ARENA_DEPTH / 2 - transitionBuffer,
       ),
@@ -899,15 +1303,14 @@ function handleRoomTransitions() {
     return;
 }
 
-const TRANSITION_DURATION = 0.5; // Total duration: 0.25s fade out, 0.25s fade in
+const TRANSITION_DURATION = 0.42;
 
-// Add this new helper function
 function startRoomTransition(dx, dy, newPlayerPos) {
   if (state.isTransitioning) return;
 
-  // Stop any ongoing player movement to prevent it from carrying over.
   stopDash();
   stopAttack();
+  state.bufferedAction = null;
 
   state.isTransitioning = true;
   state.transitionTimer = TRANSITION_DURATION;
@@ -934,9 +1337,12 @@ function moveRoom(dx, dy) {
 
 function clearEnemiesAndBullets() {
   for (let i = state.enemies.length - 1; i >= 0; i--) {
-    state.enemies[i].destroy();
+    state.enemies[i].cleanupTelegraph();
+    state.scene.remove(state.enemies[i].mesh);
+    state.scene.remove(state.enemies[i].healthBarGroup);
   }
   state.enemies.length = 0;
+  state.sphereEnemyCount = 0;
 
   for (let i = state.bullets.length - 1; i >= 0; i--) {
     state.bullets[i].destroy();
@@ -958,10 +1364,10 @@ function spawnEnemies(count) {
   if (count <= 0) return;
 
   const corners = [
-    { x: CONSTANTS.ARENA_WIDTH / 2 - 1, z: CONSTANTS.ARENA_DEPTH / 2 - 1 },
-    { x: -CONSTANTS.ARENA_WIDTH / 2 + 1, z: CONSTANTS.ARENA_DEPTH / 2 - 1 },
-    { x: -CONSTANTS.ARENA_WIDTH / 2 + 1, z: -CONSTANTS.ARENA_DEPTH / 2 + 1 },
-    { x: CONSTANTS.ARENA_WIDTH / 2 - 1, z: -CONSTANTS.ARENA_DEPTH / 2 + 1 },
+    { x: CONSTANTS.ARENA_WIDTH / 2 - 1.3, z: CONSTANTS.ARENA_DEPTH / 2 - 1.3 },
+    { x: -CONSTANTS.ARENA_WIDTH / 2 + 1.3, z: CONSTANTS.ARENA_DEPTH / 2 - 1.3 },
+    { x: -CONSTANTS.ARENA_WIDTH / 2 + 1.3, z: -CONSTANTS.ARENA_DEPTH / 2 + 1.3 },
+    { x: CONSTANTS.ARENA_WIDTH / 2 - 1.3, z: -CONSTANTS.ARENA_DEPTH / 2 + 1.3 },
   ];
 
   const playerPos = state.player.position;
@@ -974,20 +1380,29 @@ function spawnEnemies(count) {
   const spawnPoints = corners.slice(0, 2);
 
   for (let i = 0; i < count; i++) {
-    const spawnPoint =
-      spawnPoints[Math.floor(Math.random() * spawnPoints.length)];
+    const spawnPoint = spawnPoints[i % spawnPoints.length];
+    const jitterX = (Math.random() - 0.5) * 1.1;
+    const jitterZ = (Math.random() - 0.5) * 1.1;
+    const sx = Math.max(
+      -CONSTANTS.ARENA_WIDTH / 2 + 1.2,
+      Math.min(CONSTANTS.ARENA_WIDTH / 2 - 1.2, spawnPoint.x + jitterX),
+    );
+    const sz = Math.max(
+      -CONSTANTS.ARENA_DEPTH / 2 + 1.2,
+      Math.min(CONSTANTS.ARENA_DEPTH / 2 - 1.2, spawnPoint.z + jitterZ),
+    );
 
     if (
       Math.random() < 0.4 &&
       state.sphereEnemyCount < CONSTANTS.MAX_SPHERE_ENEMIES
     ) {
-      const position = new THREE.Vector3(spawnPoint.x, 0, spawnPoint.z);
+      const position = new THREE.Vector3(sx, 0, sz);
       state.enemies.push(new SphereEnemy(position));
     } else {
       const position = new THREE.Vector3(
-        spawnPoint.x,
+        sx,
         CONSTANTS.CONE_ENEMY_HEIGHT / 2,
-        spawnPoint.z,
+        sz,
       );
       state.enemies.push(new ConeEnemy(position));
     }
@@ -1001,10 +1416,12 @@ function gameOver() {
 }
 
 function restartGame() {
+  sound.unlock();
   document.getElementById("gameOverOverlay").style.display = "none";
 
-  state.playerHealth = 3;
+  state.playerHealth = CONSTANTS.PLAYER_HEALTH;
   state.playerEnergy = CONSTANTS.PLAYER_MAX_ENERGY;
+  state.energyRegenDelayTimer = 0;
   state.hasShotgun = false;
   state.shotgunAmmo = 0;
   state.enemiesKilled = 0;
@@ -1012,16 +1429,45 @@ function restartGame() {
   state.playerInvincibilityTimer = 0;
   state.attackCooldownTimer = 0;
   state.shieldTimer = 0;
+  state.hitstopTimer = 0;
   state.screenShakeTimer = 0;
+  state.screenShakeIntensity = 0;
+  state.shakeKick.set(0, 0, 0);
 
   state.isHolding = false;
+  state.isHardCharging = false;
   state.isDashing = false;
   state.isAttacking = false;
+  state.isHardAttack = false;
+  state.hasAimDirection = false;
+  state.bufferedAction = null;
+  state.startCoords = null;
+  state.gestureConsumed = false;
+  state.dashRefineTimer = 0;
+  state.dashOriginCoords = null;
+  state.playerResidualVelocity.set(0, 0, 0);
+  state.cameraLead.set(0, 0, 0);
+
+  if (state.dashGhosts) {
+    state.dashGhosts.forEach((g) => {
+      g.mesh.visible = false;
+      g.lifetime = 0;
+    });
+  }
+
+  if (state.attackRangeIndicator) state.attackRangeIndicator.visible = false;
+  if (state.aimIndicator) state.aimIndicator.visible = false;
+  if (state.sword) state.sword.visible = false;
+  if (state.swordSlashArc) state.swordSlashArc.visible = false;
+  if (state.shield) state.shield.visible = false;
+  if (state.playerVisual) {
+    state.playerVisual.scale.set(1, 1, 1);
+    state.playerVisual.rotation.set(0, 0, 0);
+  }
 
   clearEnemiesAndBullets();
   clearItems();
 
-  // Manually clear all splatters visuals when restarting the whole game
   const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
   if (room) {
     room.splatters = [];
@@ -1042,10 +1488,12 @@ function restartGame() {
   updatePlayerHealthColor();
   updateDoors();
   updateUI();
-  document.getElementById("cooldownBar").style.width = "100%";
+  updateEnergyBar();
   createObstacles();
   spawnEnemiesForCurrentRoom();
   spawnItemsForCurrentRoom();
+  updateCamera(0, true);
+  state.lastFrameTime = performance.now() / 1000;
   state.gameState = "playing";
 }
 

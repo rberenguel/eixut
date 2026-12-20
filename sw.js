@@ -1,4 +1,4 @@
-const CACHE_NAME = "eixut-cache-v0.3.0-rc";
+const CACHE_NAME = "eixut-cache-v0.4.1-rc";
 const urlsToCache = [
   "./css/style.css",
   "./icon.PNG",
@@ -10,6 +10,7 @@ const urlsToCache = [
   "./js/main.js",
   "./js/map.js",
   "./js/modules/arena.js",
+  "./js/modules/audio.js",
   "./js/modules/bullet.js",
   "./js/modules/constants.js",
   "./js/modules/controls.js",
@@ -44,6 +45,7 @@ self.addEventListener("install", (event) => {
         }
 
         console.log("All files cached successfully.");
+        self.skipWaiting();
       } catch (error) {
         console.error("Service worker installation failed:", error);
       }
@@ -51,11 +53,23 @@ self.addEventListener("install", (event) => {
   );
 });
 
-// Fetch event: serves assets from cache if available, otherwise fetches from network.
+// Fetch event: network-first on local dev hosts so edits apply immediately; cache-first in production.
 self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  const isLocal =
+    url.hostname === "localhost" ||
+    url.hostname.startsWith("127.") ||
+    url.hostname.startsWith("192.");
+
+  if (isLocal) {
+    event.respondWith(
+      fetch(event.request).catch(() => caches.match(event.request)),
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((response) => {
-      // Cache hit - return response
       if (response) {
         return response;
       }
@@ -68,14 +82,17 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("activate", (event) => {
   const cacheWhitelist = [CACHE_NAME];
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames.map((cacheName) => {
-          if (cacheWhitelist.indexOf(cacheName) === -1) {
-            return caches.delete(cacheName);
-          }
-        }),
-      );
-    }),
+    caches
+      .keys()
+      .then((cacheNames) => {
+        return Promise.all(
+          cacheNames.map((cacheName) => {
+            if (cacheWhitelist.indexOf(cacheName) === -1) {
+              return caches.delete(cacheName);
+            }
+          }),
+        );
+      })
+      .then(() => self.clients.claim()),
   );
 });
