@@ -183,6 +183,29 @@ class SoundEngine {
     if (!this._ready()) return;
     this._tone("square", 120, 85, 0.07, 0.14);
   }
+
+  playDraftOpen() {
+    if (!this._ready()) return;
+    this._tone("triangle", 260, 390, 0.14, 0.16);
+    this._tone("sine", 520, 580, 0.16, 0.1, 0.04);
+  }
+
+  playDraftSelect() {
+    if (!this._ready()) return;
+    this._tone("triangle", 330, 520, 0.14, 0.22);
+    this._tone("sine", 660, 880, 0.18, 0.16, 0.05);
+  }
+
+  playSealBreak(allBroken = false) {
+    if (!this._ready()) return;
+    this._tone("sawtooth", 180, 55, 0.35, 0.35);
+    this._tone("sine", 440, 880, 0.45, 0.25, 0.05);
+    this._noiseBurst(0.28, 1800, "bandpass", 1.2, 0.45, 300);
+    if (allBroken) {
+      this._tone("triangle", 523.25, 1046.5, 0.65, 0.28, 0.16);
+      this._tone("sine", 659.25, 1318.5, 0.65, 0.22, 0.24);
+    }
+  }
 }
 
 export const sound = new SoundEngine();

@@ -119,10 +119,27 @@ export const state = {
   reusableVector3: new THREE.Vector3(),
 
   map: null,
-  currentRoom: { x: 0, y: 0 },
+  mapWidth: 5,
+  mapHeight: 7,
+  currentRoom: { x: 2, y: 6 },
+  sealsBroken: 0,
+  sealsRequired: 2,
+  rerollDice: 2,
+  roomsCleared: 0,
+  pendingDraft: null, // { dir, targetX, targetY, enterFromDir, newPlayerPos, options }
+  doorCooldownTimer: 0, // Prevents immediate re-trigger after stepping back from a draft
   obstacles: [],
+  roomDecor: [],
+  roomInteractable: null, // Seal obelisk / weapon pedestal / forge altar / chapel fountain
+  roomHazards: [],
   doors: {},
   isTransitioning: false,
   transitionTimer: 0,
   nextRoomData: null,
+
+  // Weapons & Blessings (wired cleanly for Milestones 2-4)
+  equippedWeapon: "sword",
+  activeBlessings: [],
+  bossEntity: null,
+  chakramProjectile: null,
 };

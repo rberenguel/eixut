@@ -175,6 +175,21 @@ export function clearObstacles() {
     state.scene.remove(obstacle);
   });
   state.obstacles = [];
+
+  if (state.roomDecor) {
+    state.roomDecor.forEach((obj) => state.scene.remove(obj));
+    state.roomDecor = [];
+  }
+  if (state.roomInteractable && state.roomInteractable.mesh) {
+    state.scene.remove(state.roomInteractable.mesh);
+    state.roomInteractable = null;
+  }
+  if (state.roomHazards) {
+    state.roomHazards.forEach((h) => {
+      if (h.mesh) state.scene.remove(h.mesh);
+    });
+    state.roomHazards = [];
+  }
 }
 
 function addMonolith(x, z, w, h, d, bodyMat, trimMat) {
@@ -206,13 +221,62 @@ function addMonolith(x, z, w, h, d, bodyMat, trimMat) {
   state.obstacles.push(obstacle);
 }
 
+export function createSealObelisk(broken = false) {
+  const group = new THREE.Group();
+  const baseGeo = new THREE.CylinderGeometry(0.7, 0.9, 0.45, 6);
+  const baseMat = new THREE.MeshStandardMaterial({
+    color: 0x261c22,
+    roughness: 0.75,
+  });
+  const base = new THREE.Mesh(baseGeo, baseMat);
+  base.position.y = 0.22;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  group.add(base);
+
+  const crystalGeo = new THREE.OctahedronGeometry(0.55, 0);
+  const crystalMat = new THREE.MeshStandardMaterial({
+    color: broken ? 0x33333b : 0xff2244,
+    emissive: broken ? 0x000000 : 0xaa0022,
+    roughness: 0.25,
+    metalness: 0.2,
+  });
+  const crystal = new THREE.Mesh(crystalGeo, crystalMat);
+  crystal.position.y = 1.45;
+  crystal.castShadow = true;
+  group.add(crystal);
+
+  let light = null;
+  if (!broken) {
+    light = new THREE.PointLight(0xff2244, 1.8, 8);
+    light.position.y = 1.6;
+    group.add(light);
+  }
+
+  group.position.set(0, 0, -2.2);
+  state.scene.add(group);
+  state.roomInteractable = {
+    type: "seal",
+    mesh: group,
+    crystal,
+    light,
+    used: broken,
+    position: group.position,
+    time: 0,
+  };
+}
+
 export function createObstacles() {
   clearObstacles();
-  const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
-  if (!room || room.type !== "normal") return;
+  const room = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
+  if (!room) return;
+
+  // Entrance & Boss Sanctum have clean open floors (Sanctum gets corner pillars)
+  if (room.type === "entrance") return;
 
   const rx = state.currentRoom.x;
   const ry = state.currentRoom.y;
+  const seed = room.layoutSeed || Math.abs(rx * 7 + ry * 13);
   const hue = Math.abs(Math.sin(rx * 0.55 + ry * 0.37));
   const stoneColor = new THREE.Color().setHSL(hue, 0.18, 0.16);
   const trimColor = new THREE.Color().setHSL(hue, 0.35, 0.28);
@@ -228,32 +292,45 @@ export function createObstacles() {
     metalness: 0.15,
   });
 
-  const layoutIndex = Math.abs(rx * 7 + ry * 13) % 5;
+  if (room.type === "sanctum") {
+    addMonolith(-4.3, -4.3, 1.3, 2.4, 1.3, bodyMat, trimMat);
+    addMonolith(4.3, -4.3, 1.3, 2.4, 1.3, bodyMat, trimMat);
+    addMonolith(-4.3, 4.3, 1.3, 2.4, 1.3, bodyMat, trimMat);
+    addMonolith(4.3, 4.3, 1.3, 2.4, 1.3, bodyMat, trimMat);
+    return;
+  }
+
+  // Seal chambers always place the Seal Obelisk + flanking cover pillars
+  if (room.category === "seal") {
+    addMonolith(-3.4, 1.2, 1.3, 2.0, 1.3, bodyMat, trimMat);
+    addMonolith(3.4, 1.2, 1.3, 2.0, 1.3, bodyMat, trimMat);
+    createSealObelisk(Boolean(room.sealBroken));
+    return;
+  }
+
+  if (room.type !== "normal") return;
+
+  const layoutIndex = seed % 5;
 
   switch (layoutIndex) {
     case 0:
-      // Central low barrier
       addMonolith(0, 0, PLAYER_SIZE * 4.5, 1.5, PLAYER_SIZE * 1.3, bodyMat, trimMat);
       break;
     case 1:
-      // Two flanking pillars (open center lane)
       addMonolith(-3.0, 0, 1.5, 2.0, 1.5, bodyMat, trimMat);
       addMonolith(3.0, 0, 1.5, 2.0, 1.5, bodyMat, trimMat);
       break;
     case 2:
-      // Four tactical corner pillars
       addMonolith(-3.1, -3.1, 1.25, 1.9, 1.25, bodyMat, trimMat);
       addMonolith(3.1, -3.1, 1.25, 1.9, 1.25, bodyMat, trimMat);
       addMonolith(-3.1, 3.1, 1.25, 1.9, 1.25, bodyMat, trimMat);
       addMonolith(3.1, 3.1, 1.25, 1.9, 1.25, bodyMat, trimMat);
       break;
     case 3:
-      // Diagonal cover walls
       addMonolith(-2.6, -2.3, 2.2, 1.55, 1.0, bodyMat, trimMat);
       addMonolith(2.6, 2.3, 2.2, 1.55, 1.0, bodyMat, trimMat);
       break;
     case 4:
-      // Central altar block
       addMonolith(0, 0, 2.0, 1.8, 2.0, bodyMat, trimMat);
       break;
   }

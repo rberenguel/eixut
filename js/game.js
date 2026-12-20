@@ -26,9 +26,18 @@ import {
   loadSplattersForRoom,
 } from "./modules/particles.js";
 import { setupControls, consumeBufferedAction } from "./modules/controls.js";
-import { updateUI, updateEnergyBar } from "./modules/ui.js";
+import {
+  updateUI,
+  updateEnergyBar,
+  updateBossHud,
+  showToast,
+  showDraftModal,
+  hideDraftModal,
+  hideChoiceModal,
+} from "./modules/ui.js";
 import { sound } from "./modules/audio.js";
 import { MapGenerator } from "./map.js";
+import { DIRS, DIR_DELTA, OPPOSITE_DIR } from "./modules/roomCatalog.js";
 import {
   updateCameraZoom,
   startScreenShake,
@@ -58,11 +67,42 @@ const needsStandalone = () => {
   return isMobile() && !isDevel && !standaloneiOS && !standaloneAndroid;
 };
 
+function initMapAndRun() {
+  state.map = new MapGenerator(state.mapWidth, state.mapHeight);
+  const start = state.map.initBluePrince(state.mapWidth, state.mapHeight);
+  state.currentRoom = { x: start.x, y: start.y };
+  state.sealsBroken = 0;
+  state.sealsRequired = state.map.sealsRequired;
+  state.rerollDice = 2;
+  state.roomsCleared = 0;
+  state.pendingDraft = null;
+  state.doorCooldownTimer = 0;
+  state.equippedWeapon = "sword";
+  state.activeBlessings = [];
+  state.bossEntity = null;
+}
+
+function setupMapSizeSelector() {
+  const selector = document.getElementById("mapSizeSelector");
+  if (!selector) return;
+  const buttons = selector.querySelectorAll(".size-btn");
+  buttons.forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      buttons.forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.mapWidth = parseInt(btn.dataset.w, 10) || 5;
+      state.mapHeight = parseInt(btn.dataset.h, 10) || 7;
+      initMapAndRun();
+      updateDoors();
+      updateUI();
+    });
+  });
+}
+
 function init() {
   window.state = state;
-  state.map = new MapGenerator(10, 10);
-  state.map.generate(10);
-  state.currentRoom = { x: 5, y: 5 };
+  initMapAndRun();
   state.splatterTextures = generateSplatterTextures(12, 128);
 
   state.scene = new THREE.Scene();
@@ -123,6 +163,10 @@ function init() {
   document
     .getElementById("gameOverOverlay")
     .addEventListener("click", restartGame);
+  const victoryEl = document.getElementById("victoryOverlay");
+  if (victoryEl) victoryEl.addEventListener("click", restartGame);
+
+  setupMapSizeSelector();
 
   if (needsStandalone()) {
     document.getElementById("startModal").innerHTML =
@@ -154,37 +198,61 @@ function init() {
 }
 
 function updateDoors() {
-  const LOCKED_COLOR = 0x555560;
-  const LOCKED_EMISSIVE = 0x111116;
-  const OPEN_COLOR = 0xffdd33;
-  const OPEN_EMISSIVE = 0x553800;
+  const LOCKED_COLOR = 0x44444e;
+  const LOCKED_EMISSIVE = 0x101016;
+  const CONNECTED_COLOR = 0xffcc33;
+  const CONNECTED_EMISSIVE = 0x553800;
+  const UNDRAFTED_COLOR = 0x33bbff;
+  const UNDRAFTED_EMISSIVE = 0x004477;
+  const SANCTUM_LOCKED_COLOR = 0x881122;
+  const SANCTUM_LOCKED_EMISSIVE = 0x330008;
+  const SANCTUM_OPEN_COLOR = 0xffdd44;
+  const SANCTUM_OPEN_EMISSIVE = 0x992200;
 
-  const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
-  const targetColor = room.cleared ? OPEN_COLOR : LOCKED_COLOR;
-  const targetEmissive = room.cleared ? OPEN_EMISSIVE : LOCKED_EMISSIVE;
+  const room = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
+  if (!room) return;
 
   const { x, y } = state.currentRoom;
-  const grid = state.map.grid;
-  const hasNeighbor = (nx, ny) => grid[ny] && grid[ny][nx];
+  const unsealed = state.sealsBroken >= state.sealsRequired;
 
-  const applyDoor = (door, visible) => {
-    door.visible = visible;
-    if (visible) {
-      door.material.color.setHex(targetColor);
-      if (door.material.emissive) {
-        door.material.emissive.setHex(targetEmissive);
-      }
-      door.material.opacity = room.cleared ? 0.85 : 0.45;
+  for (const dir of DIRS) {
+    const door = state.doors[dir];
+    if (!door) continue;
+    const status = state.map.getDoorStatus(x, y, dir);
+    if (status === "none") {
+      door.visible = false;
+      continue;
     }
-  };
 
-  applyDoor(state.doors.north, Boolean(hasNeighbor(x, y - 1)));
-  applyDoor(state.doors.south, Boolean(hasNeighbor(x, y + 1)));
-  applyDoor(state.doors.west, Boolean(hasNeighbor(x - 1, y)));
-  applyDoor(state.doors.east, Boolean(hasNeighbor(x + 1, y)));
+    door.visible = true;
+    if (!room.cleared) {
+      door.material.color.setHex(LOCKED_COLOR);
+      if (door.material.emissive) door.material.emissive.setHex(LOCKED_EMISSIVE);
+      door.material.opacity = 0.45;
+    } else if (status === "undrafted") {
+      door.material.color.setHex(UNDRAFTED_COLOR);
+      if (door.material.emissive) door.material.emissive.setHex(UNDRAFTED_EMISSIVE);
+      door.material.opacity = 0.85;
+    } else if (status === "sanctum") {
+      door.material.color.setHex(
+        unsealed ? SANCTUM_OPEN_COLOR : SANCTUM_LOCKED_COLOR,
+      );
+      if (door.material.emissive) {
+        door.material.emissive.setHex(
+          unsealed ? SANCTUM_OPEN_EMISSIVE : SANCTUM_LOCKED_EMISSIVE,
+        );
+      }
+      door.material.opacity = unsealed ? 0.95 : 0.7;
+    } else {
+      door.material.color.setHex(CONNECTED_COLOR);
+      if (door.material.emissive) door.material.emissive.setHex(CONNECTED_EMISSIVE);
+      door.material.opacity = 0.82;
+    }
+  }
 
-  const allClear = state.map.grid.flat().every((r) => r === null || r.cleared);
-  state.doors.special.visible = Boolean(allClear && room.isLast);
+  if (state.doors.special) {
+    state.doors.special.visible = false;
+  }
 }
 
 function startGame() {
@@ -193,6 +261,12 @@ function startGame() {
   document.querySelector("#game-container canvas").style.display = "block";
   state.gameState = "playing";
   state.lastFrameTime = performance.now() / 1000;
+  updateUI();
+  showToast(
+    `BREAK ${state.sealsRequired} SEALS TO UNSEAL THE SANCTUM`,
+    2800,
+    "#ff3355",
+  );
   animate();
 }
 
@@ -583,6 +657,12 @@ function animate() {
     : 1 / 60;
   state.lastFrameTime = now;
 
+  if (state.gameState === "drafting" || state.gameState === "choosing") {
+    updateCamera(rawDeltaTime);
+    state.renderer.render(state.scene, state.camera);
+    return;
+  }
+
   // Hitstop freeze-frame: pause simulation while camera shake jitters cleanly
   if (state.hitstopTimer > 0) {
     state.hitstopTimer = Math.max(0, state.hitstopTimer - rawDeltaTime);
@@ -602,17 +682,19 @@ function animate() {
     ) {
       const { dx, dy, newPlayerPos } = state.nextRoomData;
       if (dx === null) {
-        state.map.generate(15);
-        state.currentRoom = { x: 5, y: 5 };
+        initMapAndRun();
         clearEnemiesAndBullets();
         clearItems();
-        const newRoom =
-          state.map.grid[state.currentRoom.y][state.currentRoom.x];
+        const newRoom = state.map.getRoom(
+          state.currentRoom.x,
+          state.currentRoom.y,
+        );
         loadSplattersForRoom(newRoom);
         createObstacles();
         spawnEnemiesForCurrentRoom();
         spawnItemsForCurrentRoom();
         updateDoors();
+        updateUI();
         state.player.position.set(0, CONSTANTS.PLAYER_SIZE * 0.5, 0);
       } else {
         moveRoom(dx, dy);
@@ -712,6 +794,13 @@ function animate() {
       }
     }
 
+    if (state.doorCooldownTimer > 0) {
+      state.doorCooldownTimer = Math.max(
+        0,
+        state.doorCooldownTimer - deltaTime,
+      );
+    }
+
     // Consume any buffered input as soon as player is eligible
     consumeBufferedAction();
 
@@ -724,6 +813,7 @@ function animate() {
     );
     state.items.forEach((item) => item.update(deltaTime));
     updateBullets(deltaTime);
+    updateRoomInteractable(deltaTime);
 
     checkRoomCompletion();
     handleRoomTransitions();
@@ -1208,26 +1298,168 @@ function handleItemCollisions() {
   }
 }
 
+function updateRoomInteractable(deltaTime) {
+  const inter = state.roomInteractable;
+  if (!inter) return;
+  inter.time += deltaTime;
+
+  if (inter.crystal && !inter.used) {
+    inter.crystal.rotation.y += deltaTime * 1.8;
+    inter.crystal.position.y = 1.45 + Math.sin(inter.time * 3.2) * 0.12;
+  }
+
+  const room = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
+  if (!room || !room.cleared || inter.used) return;
+
+  const dx = state.player.position.x - inter.position.x;
+  const dz = state.player.position.z - inter.position.z;
+  if (dx * dx + dz * dz < 1.65 * 1.65) {
+    if (inter.type === "seal") {
+      inter.used = true;
+      room.sealBroken = true;
+      if (inter.crystal) {
+        inter.crystal.material.color.setHex(0x33333b);
+        inter.crystal.material.emissive.setHex(0x000000);
+        inter.crystal.scale.set(0.6, 0.6, 0.6);
+      }
+      if (inter.light) {
+        inter.mesh.remove(inter.light);
+        inter.light = null;
+      }
+
+      state.sealsBroken++;
+      const allBroken = state.sealsBroken >= state.sealsRequired;
+      createImpactFlare(new THREE.Vector3(inter.position.x, 1.4, inter.position.z));
+      createHitSparks(
+        new THREE.Vector3(inter.position.x, 1.4, inter.position.z),
+        new THREE.Vector3(0, 1, 0),
+        true,
+      );
+      startHardScreenShake();
+      sound.playSealBreak(allBroken);
+      updateDoors();
+      updateUI();
+
+      if (allBroken) {
+        showToast("THE SANCTUM IS UNSEALED!", 3200, "#ffdd44");
+      } else {
+        const rem = state.sealsRequired - state.sealsBroken;
+        showToast(
+          `SANCTUM SEAL BROKEN (${state.sealsBroken}/${state.sealsRequired}) · ${rem} LEFT`,
+          2600,
+          "#ff3355",
+        );
+      }
+    }
+  }
+}
+
 function checkRoomCompletion() {
-  const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
+  const room = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
   if (room && !room.cleared && state.enemies.length === 0) {
     room.cleared = true;
+    state.roomsCleared++;
+
+    if (room.type === "sanctum") {
+      updateBossHud(null);
+      victory();
+      return;
+    }
+
+    if (room.grantsDiceCount > 0) {
+      state.rerollDice += room.grantsDiceCount;
+      showToast(`+${room.grantsDiceCount} REROLL DICE`, 1800, "#55ccff");
+    } else if (room.grantsDie || state.roomsCleared % 2 === 0) {
+      state.rerollDice++;
+      showToast("CHAMBER CLEARED · +1 DIE", 1800, "#55ccff");
+    } else if (room.category === "seal" && !room.sealBroken) {
+      showToast("SHATTER THE CRIMSON SEAL!", 2000, "#ff3355");
+    }
+
     updateDoors();
+    updateUI();
     sound.playDoorOpen();
   }
 }
 
-function handleRoomTransitions() {
-  const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
-  if (!room || state.isTransitioning) {
-    return;
-  }
+function openDraftForDoor(dir, dx, dy, newPlayerPos) {
+  stopDash(false);
+  stopAttack();
+  state.bufferedAction = null;
+  state.startCoords = null;
+  state.isHolding = false;
+  state.isHardCharging = false;
+  state.hasAimDirection = false;
+  if (state.attackRangeIndicator) state.attackRangeIndicator.visible = false;
+  if (state.aimIndicator) state.aimIndicator.visible = false;
 
-  if (
-    state.doors.special.visible &&
-    state.player.position.distanceTo(state.doors.special.position) < 2.8
-  ) {
-    startRoomTransition(null, null, null);
+  const targetX = state.currentRoom.x + dx;
+  const targetY = state.currentRoom.y + dy;
+  const enterFromDir = OPPOSITE_DIR[dir];
+
+  const options = state.map.generateDraftOptions(
+    targetX,
+    targetY,
+    enterFromDir,
+    state.sealsBroken,
+  );
+  state.pendingDraft = {
+    dir,
+    dx,
+    dy,
+    targetX,
+    targetY,
+    enterFromDir,
+    newPlayerPos,
+    options,
+  };
+  state.gameState = "drafting";
+  sound.playDraftOpen();
+
+  const renderModal = () => {
+    showDraftModal(
+      state.pendingDraft,
+      (chosenCard) => {
+        const room = state.map.placeDraftedRoom(chosenCard);
+        state.pendingDraft = null;
+        state.gameState = "playing";
+        state.lastFrameTime = performance.now() / 1000;
+        sound.playDraftSelect();
+        updateUI();
+        startRoomTransition(dx, dy, newPlayerPos);
+        showToast(room.name, 1600, room.accentColor);
+      },
+      () => {
+        if (state.rerollDice <= 0 || !state.pendingDraft) return;
+        state.rerollDice--;
+        state.pendingDraft.options = state.map.generateDraftOptions(
+          targetX,
+          targetY,
+          enterFromDir,
+          state.sealsBroken,
+        );
+        sound.playDraftOpen();
+        updateUI();
+        renderModal();
+      },
+      () => {
+        // Step back smoothly from the doorway without spending anything
+        state.pendingDraft = null;
+        state.doorCooldownTimer = 0.65;
+        state.player.position.x -= dx * 1.4;
+        state.player.position.z -= dy * 1.4;
+        state.gameState = "playing";
+        state.lastFrameTime = performance.now() / 1000;
+      },
+    );
+  };
+
+  renderModal();
+}
+
+function handleRoomTransitions() {
+  const room = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
+  if (!room || state.isTransitioning || state.doorCooldownTimer > 0) {
     return;
   }
 
@@ -1235,72 +1467,95 @@ function handleRoomTransitions() {
     return;
   }
 
-  const transitionDistanceSq = 2.0 * 2.0;
-  const transitionBuffer = 2.1;
+  const transitionDistanceSq = 1.95 * 1.95;
+  const transitionBuffer = 2.15;
 
-  const checkDoor = (door, dx, dy, newPosition) => {
-    if (!door.visible) return false;
-    const ddx = state.player.position.x - door.position.x;
-    const ddz = state.player.position.z - door.position.z;
-    if (ddx * ddx + ddz * ddz < transitionDistanceSq) {
-      startRoomTransition(dx, dy, newPosition);
-      return true;
-    }
-    return false;
-  };
-
-  if (
-    checkDoor(
-      state.doors.east,
-      1,
-      0,
-      new THREE.Vector3(
+  const doorConfigs = [
+    {
+      dir: "east",
+      dx: 1,
+      dy: 0,
+      spawn: new THREE.Vector3(
         -CONSTANTS.ARENA_WIDTH / 2 + transitionBuffer,
         state.player.position.y,
         0,
       ),
-    )
-  )
-    return;
-  if (
-    checkDoor(
-      state.doors.west,
-      -1,
-      0,
-      new THREE.Vector3(
+    },
+    {
+      dir: "west",
+      dx: -1,
+      dy: 0,
+      spawn: new THREE.Vector3(
         CONSTANTS.ARENA_WIDTH / 2 - transitionBuffer,
         state.player.position.y,
         0,
       ),
-    )
-  )
-    return;
-  if (
-    checkDoor(
-      state.doors.south,
-      0,
-      1,
-      new THREE.Vector3(
+    },
+    {
+      dir: "south",
+      dx: 0,
+      dy: 1,
+      spawn: new THREE.Vector3(
         0,
         state.player.position.y,
         -CONSTANTS.ARENA_DEPTH / 2 + transitionBuffer,
       ),
-    )
-  )
-    return;
-  if (
-    checkDoor(
-      state.doors.north,
-      0,
-      -1,
-      new THREE.Vector3(
+    },
+    {
+      dir: "north",
+      dx: 0,
+      dy: -1,
+      spawn: new THREE.Vector3(
         0,
         state.player.position.y,
         CONSTANTS.ARENA_DEPTH / 2 - transitionBuffer,
       ),
-    )
-  )
-    return;
+    },
+  ];
+
+  for (const cfg of doorConfigs) {
+    const door = state.doors[cfg.dir];
+    if (!door || !door.visible) continue;
+
+    const ddx = state.player.position.x - door.position.x;
+    const ddz = state.player.position.z - door.position.z;
+    if (ddx * ddx + ddz * ddz >= transitionDistanceSq) continue;
+
+    const status = state.map.getDoorStatus(
+      state.currentRoom.x,
+      state.currentRoom.y,
+      cfg.dir,
+    );
+
+    if (status === "undrafted") {
+      openDraftForDoor(cfg.dir, cfg.dx, cfg.dy, cfg.spawn);
+      return;
+    }
+
+    if (status === "sanctum") {
+      if (state.sealsBroken < state.sealsRequired) {
+        const rem = state.sealsRequired - state.sealsBroken;
+        state.doorCooldownTimer = 0.9;
+        state.player.position.x -= cfg.dx * 1.2;
+        state.player.position.z -= cfg.dy * 1.2;
+        stopDash(false);
+        sound.playNoEnergy();
+        showToast(
+          `SANCTUM SEALED · BREAK ${rem} MORE SEAL${rem > 1 ? "S" : ""}`,
+          2200,
+          "#ff3355",
+        );
+        return;
+      }
+      startRoomTransition(cfg.dx, cfg.dy, cfg.spawn);
+      return;
+    }
+
+    if (status === "connected") {
+      startRoomTransition(cfg.dx, cfg.dy, cfg.spawn);
+      return;
+    }
+  }
 }
 
 const TRANSITION_DURATION = 0.42;
@@ -1321,17 +1576,20 @@ function startRoomTransition(dx, dy, newPlayerPos) {
 function moveRoom(dx, dy) {
   const newX = state.currentRoom.x + dx;
   const newY = state.currentRoom.y + dy;
+  const nextRoom = state.map.getRoom(newX, newY);
 
-  if (state.map.grid[newY] && state.map.grid[newY][newX]) {
+  if (nextRoom) {
     state.currentRoom.x = newX;
     state.currentRoom.y = newY;
+    nextRoom.visited = true;
     clearEnemiesAndBullets();
     clearItems();
-    loadSplattersForRoom(state.map.grid[newY][newX]);
+    loadSplattersForRoom(nextRoom);
     createObstacles();
     spawnEnemiesForCurrentRoom();
     spawnItemsForCurrentRoom();
     updateDoors();
+    updateUI();
   }
 }
 
@@ -1412,12 +1670,34 @@ function spawnEnemies(count) {
 function gameOver() {
   if (state.gameState === "gameOver") return;
   state.gameState = "gameOver";
+  updateBossHud(null);
+  const stats = document.getElementById("gameOverStats");
+  if (stats) {
+    stats.innerHTML = `ROOMS EXPLORED: ${state.map.draftCount + 1}<br>ENEMIES SLAIN: ${state.enemiesKilled}<br>SEALS BROKEN: ${state.sealsBroken}/${state.sealsRequired}`;
+  }
   document.getElementById("gameOverOverlay").style.display = "flex";
+}
+
+function victory() {
+  if (state.gameState === "gameOver") return;
+  state.gameState = "gameOver";
+  updateBossHud(null);
+  sound.playSealBreak(true);
+  const stats = document.getElementById("victoryStats");
+  if (stats) {
+    stats.innerHTML = `MAP: ${state.mapHeight}×${state.mapWidth}<br>ROOMS DRAFTED: ${state.map.draftCount}<br>ENEMIES SLAIN: ${state.enemiesKilled}<br>WEAPON: ${state.equippedWeapon.toUpperCase()}`;
+  }
+  document.getElementById("victoryOverlay").style.display = "flex";
 }
 
 function restartGame() {
   sound.unlock();
   document.getElementById("gameOverOverlay").style.display = "none";
+  const victoryEl = document.getElementById("victoryOverlay");
+  if (victoryEl) victoryEl.style.display = "none";
+  hideDraftModal();
+  hideChoiceModal();
+  updateBossHud(null);
 
   state.playerHealth = CONSTANTS.PLAYER_HEALTH;
   state.playerEnergy = CONSTANTS.PLAYER_MAX_ENERGY;
@@ -1468,19 +1748,18 @@ function restartGame() {
   clearEnemiesAndBullets();
   clearItems();
 
-  const room = state.map.grid[state.currentRoom.y][state.currentRoom.x];
-  if (room) {
-    room.splatters = [];
+  const oldRoom = state.map.getRoom(state.currentRoom.x, state.currentRoom.y);
+  if (oldRoom) {
+    oldRoom.splatters = [];
   }
-  loadSplattersForRoom(room);
+  loadSplattersForRoom(oldRoom);
 
   [...state.swordTrailParticles, ...state.explosionParticles].forEach((p) => {
     p.mesh.visible = false;
     p.lifetime = 0;
   });
 
-  state.map.generate(10);
-  state.currentRoom = { x: 5, y: 5 };
+  initMapAndRun();
 
   state.player.position.set(0, 0.5 * CONSTANTS.PLAYER_SIZE, 0);
   state.player.quaternion.set(0, 0, 0, 1);
@@ -1495,6 +1774,11 @@ function restartGame() {
   updateCamera(0, true);
   state.lastFrameTime = performance.now() / 1000;
   state.gameState = "playing";
+  showToast(
+    `BREAK ${state.sealsRequired} SEALS TO UNSEAL THE SANCTUM`,
+    2500,
+    "#ff3355",
+  );
 }
 
 init();

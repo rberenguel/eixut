@@ -1,9 +1,20 @@
-// rberenguel/eixut/eixut-4ac6548c249ebe36481b419891e1f9d663f25fb5/js/map.js
-class MapGenerator {
-  constructor(width, height) {
+import {
+  DIRS,
+  DIR_DELTA,
+  OPPOSITE_DIR,
+  ROOM_TEMPLATES,
+  rotateShapeForEntry,
+} from "./modules/roomCatalog.js";
+
+export class MapGenerator {
+  constructor(width = 5, height = 7) {
     this.width = width;
     this.height = height;
     this.grid = this.createGrid();
+    this.draftCount = 0;
+    this.draftsSinceLastSeal = 0;
+    this.templateUsage = {};
+    this.sealsRequired = 2;
   }
 
   createGrid() {
@@ -17,95 +28,366 @@ class MapGenerator {
     return grid;
   }
 
-  generate(maxRooms) {
-    this.grid = this.createGrid();
-    const rooms = []; // A list of all created room coordinates
+  inBounds(x, y) {
+    return x >= 0 && x < this.width && y >= 0 && y < this.height;
+  }
 
-    // Create the starting room
-    const startX = Math.floor(this.width / 2);
-    const startY = Math.floor(this.height / 2);
+  getRoom(x, y) {
+    if (!this.inBounds(x, y)) return null;
+    return this.grid[y][x];
+  }
+
+  /**
+   * Initialize a Blue Prince-style manor grid:
+   * - Entrance Hall at bottom-center (3 open doors: N, W, E)
+   * - Locked Boss Sanctum at top-center (accessible from S, W, E once unsealed)
+   * - All other cells start empty and are drafted tile-by-tile through doors!
+   */
+  initBluePrince(width = 5, height = 7) {
+    this.width = width;
+    this.height = height;
+    this.grid = this.createGrid();
+    this.draftCount = 0;
+    this.draftsSinceLastSeal = 0;
+    this.templateUsage = {};
+    this.sealsRequired = height >= 10 ? 3 : 2;
+
+    const startX = Math.floor(width / 2);
+    const startY = height - 1;
+    this.startCoords = { x: startX, y: startY };
+    this.sanctumCoords = { x: startX, y: 0 };
+
     this.grid[startY][startX] = {
-      type: "start",
+      id: "entrance",
+      name: "ENTRANCE HALL",
+      type: "entrance",
+      category: "entrance",
+      icon: "▲",
+      theme: "stone",
+      accentColor: "#cccccc",
+      doors: { north: true, east: true, south: false, west: true },
       cleared: true,
+      visited: true,
       enemies: 0,
       splatters: [],
       items: [],
-      //items: ["shotgun", "health"], // DEBUG: Force items in start room
+      sealBroken: false,
+      rewardClaimed: false,
+      layoutSeed: 0,
     };
-    rooms.push({ x: startX, y: startY });
-    let roomCount = 1;
 
-    const directions = [
-      { x: 0, y: -1 }, // Up
-      { x: 0, y: 1 }, // Down
-      { x: -1, y: 0 }, // Left
-      { x: 1, y: 0 }, // Right
-    ];
+    this.grid[0][startX] = {
+      id: "sanctum",
+      name: "THE SANCTUM",
+      type: "sanctum",
+      category: "sanctum",
+      icon: "👑",
+      theme: "sanctum",
+      accentColor: "#ff1133",
+      doors: { north: false, east: true, south: true, west: true },
+      cleared: false,
+      visited: false,
+      isBossRoom: true,
+      enemies: 1,
+      splatters: [],
+      items: [],
+      layoutSeed: 99,
+    };
 
-    // Keep trying to add rooms until the max is reached
-    while (roomCount < maxRooms) {
-      // Pick a random *existing* room to branch from
-      const randomRoom = rooms[Math.floor(Math.random() * rooms.length)];
+    return this.startCoords;
+  }
 
-      // Pick a random direction to try and build
-      const randomDir =
-        directions[Math.floor(Math.random() * directions.length)];
+  /**
+   * Returns what a given door in (x, y) leads to:
+   * - "none": no door in this room, out of bounds, or adjacent drafted room has a solid wall
+   * - "undrafted": leads to an empty in-bounds cell (triggers 3-card Room Draft!)
+   * - "connected": leads to an already-drafted connected room
+   * - "sanctum": leads directly to the Boss Sanctum
+   */
+  getDoorStatus(x, y, dir) {
+    const room = this.getRoom(x, y);
+    if (!room || !room.doors || !room.doors[dir]) return "none";
 
-      const newX = randomRoom.x + randomDir.x;
-      const newY = randomRoom.y + randomDir.y;
+    const { dx, dy } = DIR_DELTA[dir];
+    const nx = x + dx;
+    const ny = y + dy;
+    if (!this.inBounds(nx, ny)) return "none";
 
-      // If the new coordinates are valid and empty, create a new room
-      if (
-        newX >= 0 &&
-        newX < this.width &&
-        newY >= 0 &&
-        newY < this.height &&
-        !this.grid[newY][newX]
-      ) {
-        const enemyCount = Math.floor(Math.random() * 3) + 1;
-        this.grid[newY][newX] = {
-          type: "normal",
-          cleared: false,
-          enemies: enemyCount,
-          splatters: [],
-          items: [],
-        };
-        rooms.push({ x: newX, y: newY });
-        roomCount++;
+    const neighbor = this.getRoom(nx, ny);
+    if (!neighbor) return "undrafted";
+
+    const opp = OPPOSITE_DIR[dir];
+    if (!neighbor.doors || !neighbor.doors[opp]) return "none";
+
+    if (neighbor.type === "sanctum") return "sanctum";
+    return "connected";
+  }
+
+  /**
+   * Count total open frontier doors (leading to empty cells) across the whole drafted map,
+   * optionally excluding a specific target cell (tx, ty) being drafted right now.
+   */
+  countOpenFrontiers(excludeTargetX = -1, excludeTargetY = -1) {
+    const frontierCells = new Set();
+    for (let y = 0; y < this.height; y++) {
+      for (let x = 0; x < this.width; x++) {
+        const room = this.grid[y][x];
+        if (!room || room.type === "sanctum") continue;
+        for (const dir of DIRS) {
+          if (this.getDoorStatus(x, y, dir) === "undrafted") {
+            const nx = x + DIR_DELTA[dir].dx;
+            const ny = y + DIR_DELTA[dir].dy;
+            if (nx === excludeTargetX && ny === excludeTargetY) continue;
+            frontierCells.add(`${nx},${ny}`);
+          }
+        }
+      }
+    }
+    return frontierCells.size;
+  }
+
+  isSanctumReachable() {
+    const { x: sx, y: sy } = this.sanctumCoords;
+    for (const dir of ["south", "east", "west"]) {
+      const nx = sx + DIR_DELTA[dir].dx;
+      const ny = sy + DIR_DELTA[dir].dy;
+      const neighbor = this.getRoom(nx, ny);
+      if (neighbor && neighbor.doors[OPPOSITE_DIR[dir]]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  countActiveSealRoomsOnMap() {
+    let count = 0;
+    for (let y = 0; y < this.height; y++) {
+      for (let x = 0; x < this.width; x++) {
+        const room = this.grid[y][x];
+        if (room && room.category === "seal") count++;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Count how many useful onward exits a candidate door layout would create from (tx, ty)
+   * (excluding the entry door back to the room we came from).
+   */
+  evaluateCandidateExits(tx, ty, doors, enterFromDir) {
+    let openEmpty = 0;
+    let connectsSanctum = false;
+    let connectsExisting = 0;
+
+    for (const dir of DIRS) {
+      if (dir === enterFromDir || !doors[dir]) continue;
+      const nx = tx + DIR_DELTA[dir].dx;
+      const ny = ty + DIR_DELTA[dir].dy;
+      if (!this.inBounds(nx, ny)) continue;
+      const neighbor = this.getRoom(nx, ny);
+      if (!neighbor) {
+        openEmpty++;
+      } else if (neighbor.type === "sanctum" && neighbor.doors[OPPOSITE_DIR[dir]]) {
+        connectsSanctum = true;
+      } else if (neighbor.doors[OPPOSITE_DIR[dir]]) {
+        connectsExisting++;
       }
     }
 
-    // Designate the last room
-    let lastRoom = rooms[0];
-    let maxDist = 0;
-    for (const room of rooms) {
-      const dist = Math.abs(room.x - startX) + Math.abs(room.y - startY);
-      if (dist > maxDist) {
-        maxDist = dist;
-        lastRoom = room;
+    return { openEmpty, connectsSanctum, connectsExisting };
+  }
+
+  /**
+   * Generate 3 Blue Prince room draft options for empty cell (tx, ty) entered from `enterFromDir`.
+   */
+  generateDraftOptions(tx, ty, enterFromDir, sealsBroken = 0) {
+    const otherFrontiers = this.countOpenFrontiers(tx, ty);
+    const sanctumConnected = this.isSanctumReachable();
+    const needsGuaranteedExit = otherFrontiers === 0 && !sanctumConnected;
+
+    const totalSealsAvailable = this.countActiveSealRoomsOnMap();
+    const sealsStillNeeded = Math.max(0, this.sealsRequired - totalSealsAvailable);
+    const closeToSanctum = ty <= 2;
+    const forceSealCard =
+      sealsStillNeeded > 0 &&
+      (this.draftsSinceLastSeal >= 2 || (closeToSanctum && this.draftsSinceLastSeal >= 1));
+
+    // Depth factor: rows closer to y=0 (Sanctum) scale up enemy count gently
+    const progressNorth = 1 - ty / Math.max(1, this.height - 1);
+
+    const buildCard = (template) => {
+      let shape = template.shape;
+      let doors = rotateShapeForEntry(shape, enterFromDir);
+      let evalRes = this.evaluateCandidateExits(tx, ty, doors, enterFromDir);
+
+      // Auto-mirror L-turns if the chosen turn goes straight into an outer map wall
+      if ((shape === "left" || shape === "right") && evalRes.openEmpty === 0 && !evalRes.connectsSanctum) {
+        const flipped = shape === "left" ? "right" : "left";
+        const flippedDoors = rotateShapeForEntry(flipped, enterFromDir);
+        const flippedEval = this.evaluateCandidateExits(tx, ty, flippedDoors, enterFromDir);
+        if (flippedEval.openEmpty > 0 || flippedEval.connectsSanctum) {
+          shape = flipped;
+          doors = flippedDoors;
+          evalRes = flippedEval;
+        }
+      }
+
+      const depthBonus =
+        template.baseEnemies > 0 && progressNorth > 0.55 ? 1 : 0;
+      const enemies =
+        template.baseEnemies === 0 ? 0 : Math.min(5, template.baseEnemies + depthBonus);
+
+      return {
+        template,
+        shape,
+        doors,
+        enterFromDir,
+        targetX: tx,
+        targetY: ty,
+        enemies,
+        openEmpty: evalRes.openEmpty,
+        connectsSanctum: evalRes.connectsSanctum,
+        connectsExisting: evalRes.connectsExisting,
+        validOnward: evalRes.openEmpty > 0 || evalRes.connectsSanctum,
+      };
+    };
+
+    const eligible = ROOM_TEMPLATES.filter((t) => {
+      const used = this.templateUsage[t.id] || 0;
+      if (used >= t.maxPerRun) return false;
+      // Don't offer extra Seal rooms once all required seals already exist on the map
+      if (t.category === "seal" && sealsStillNeeded <= 0) return false;
+      return true;
+    }).map(buildCard);
+
+    const pickWeighted = (pool, usedIds) => {
+      const filtered = pool.filter((c) => !usedIds.has(c.template.id));
+      if (filtered.length === 0) return null;
+      let totalWeight = 0;
+      for (const c of filtered) {
+        let w = c.template.weight;
+        // Slightly boost cards that connect directly to the Sanctum when adjacent!
+        if (c.connectsSanctum) w *= 2.5;
+        // Penalize cards whose exits are completely walled off unless they are intentional dead-ends
+        if (c.template.shape !== "deadend" && !c.validOnward && c.connectsExisting === 0) {
+          w *= 0.15;
+        }
+        totalWeight += w;
+      }
+      let r = Math.random() * totalWeight;
+      for (const c of filtered) {
+        let w = c.template.weight;
+        if (c.connectsSanctum) w *= 2.5;
+        if (c.template.shape !== "deadend" && !c.validOnward && c.connectsExisting === 0) {
+          w *= 0.15;
+        }
+        r -= w;
+        if (r <= 0) return c;
+      }
+      return filtered[filtered.length - 1];
+    };
+
+    const cards = [];
+    const usedIds = new Set();
+
+    // Slot 1: Guaranteed onward path if last frontier (or high-connectivity corridor)
+    if (needsGuaranteedExit) {
+      const onwardPool = eligible.filter((c) => c.validOnward);
+      const picked = pickWeighted(onwardPool, usedIds);
+      if (picked) {
+        cards.push(picked);
+        usedIds.add(picked.template.id);
       }
     }
-    this.grid[lastRoom.y][lastRoom.x].isLast = true;
 
-    // Add items to other rooms (excluding start)
-    const availableRooms = rooms.filter(
-      (room) => this.grid[room.y][room.x].type === "normal",
-    );
-    const numberOfItems = Math.min(
-      Math.floor(Math.random() * 2) + 1,
-      availableRooms.length,
-    );
-
-    for (let i = 0; i < numberOfItems; i++) {
-      const randomRoomIndex = Math.floor(Math.random() * availableRooms.length);
-      const room = availableRooms[randomRoomIndex];
-      availableRooms.splice(randomRoomIndex, 1);
-      const itemType = Math.random() < 0.5 ? "health" : "shotgun";
-      this.grid[room.y][room.x].items.push(itemType);
+    // Slot 2: Guaranteed Seal room if player needs one and hasn't seen one recently
+    if (forceSealCard && cards.length < 3) {
+      const sealPool = eligible.filter(
+        (c) => c.template.category === "seal" && (!needsGuaranteedExit || c.validOnward),
+      );
+      const fallbackSealPool = eligible.filter((c) => c.template.category === "seal");
+      const picked =
+        pickWeighted(sealPool, usedIds) || pickWeighted(fallbackSealPool, usedIds);
+      if (picked) {
+        cards.push(picked);
+        usedIds.add(picked.template.id);
+      }
     }
 
-    console.log("Map Generated:", JSON.parse(JSON.stringify(this.grid)));
+    // Encourage 1 special/reward tile (Armory, Forge, Chapel, Seal) alongside combat corridors
+    if (cards.length < 2) {
+      const specialPool = eligible.filter((c) =>
+        ["armory", "forge", "chapel", "seal"].includes(c.template.category),
+      );
+      if (Math.random() < 0.72) {
+        const picked = pickWeighted(specialPool, usedIds);
+        if (picked) {
+          cards.push(picked);
+          usedIds.add(picked.template.id);
+        }
+      }
+    }
+
+    // Fill remaining slots up to 3, preferring variety and valid onward paths
+    let safety = 0;
+    while (cards.length < 3 && safety < 20) {
+      safety++;
+      const hasOnward = cards.some((c) => c.validOnward);
+      const pool =
+        !hasOnward && eligible.some((c) => c.validOnward && !usedIds.has(c.template.id))
+          ? eligible.filter((c) => c.validOnward)
+          : eligible;
+      const picked = pickWeighted(pool, usedIds);
+      if (!picked) break;
+      cards.push(picked);
+      usedIds.add(picked.template.id);
+    }
+
+    // Shuffle card display order so guaranteed slots aren't always left-most
+    for (let i = cards.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [cards[i], cards[j]] = [cards[j], cards[i]];
+    }
+
+    return cards;
+  }
+
+  /**
+   * Place a drafted card into the grid at (card.targetX, card.targetY) and return the new room object.
+   */
+  placeDraftedRoom(card) {
+    const { targetX: x, targetY: y, template, doors, enemies } = card;
+    this.draftCount++;
+    this.templateUsage[template.id] = (this.templateUsage[template.id] || 0) + 1;
+
+    if (template.category === "seal") {
+      this.draftsSinceLastSeal = 0;
+    } else {
+      this.draftsSinceLastSeal++;
+    }
+
+    const room = {
+      id: template.id,
+      name: template.name,
+      type: template.category === "chapel" ? "safe" : "normal",
+      category: template.category,
+      icon: template.icon,
+      theme: template.theme,
+      accentColor: template.accentColor,
+      doors: { ...doors },
+      cleared: enemies === 0,
+      visited: true,
+      enemies,
+      grantsDie: Boolean(template.grantsDie),
+      grantsDiceCount: template.grantsDiceCount || 0,
+      splatters: [],
+      items: [],
+      sealBroken: false,
+      rewardClaimed: false,
+      layoutSeed: Math.abs(x * 17 + y * 31 + this.draftCount * 7),
+    };
+
+    this.grid[y][x] = room;
+    return room;
   }
 }
-
-export { MapGenerator };

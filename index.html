@@ -19,42 +19,136 @@
   <body>
     <div id="game-container">
       <div id="uiContainer">
-        <div id="killsDisplay">KILLS: 0</div>
-        <div id="shotgunDisplay"></div>
-        <div id="cooldownContainer">
-          <div id="cooldownBar"></div>
-          <div class="energy-tick" style="left: 25%"></div>
-          <div class="energy-tick" style="left: 55%"></div>
+        <div class="hud-left">
+          <div id="killsDisplay">KILLS: 0</div>
+          <div id="metaDisplay">
+            <span id="sealsDisplay">◈ 0/2</span>
+            <span id="diceDisplay">🎲 2</span>
+            <span id="weaponDisplay">SWORD</span>
+          </div>
         </div>
-        <div id="healthDisplay">HEALTH: ❤️❤️❤️</div>
+        <div class="hud-center">
+          <div id="cooldownContainer">
+            <div id="cooldownBar"></div>
+            <div class="energy-tick" style="left: 25%"></div>
+            <div class="energy-tick" style="left: 55%"></div>
+          </div>
+          <div id="shotgunDisplay"></div>
+          <div id="blessingsDisplay"></div>
+        </div>
+        <div class="hud-right">
+          <div id="healthDisplay">❤️❤️❤️</div>
+          <div id="roomNameDisplay">ENTRANCE HALL</div>
+        </div>
       </div>
-      <div id="debugOverlay" style="display:none"></div>
-      <div id="debugLog" style="position:absolute;top:220px;left:6px;z-index:100;pointer-events:none;font-family:monospace;font-size:11px;color:#f80;text-shadow:1px 1px 2px #000;line-height:1.5;"></div>
+
+      <!-- Boss health bar (visible only inside The Sanctum) -->
+      <div id="bossHud" style="display: none">
+        <div id="bossName">THE HOLLOW WARDEN</div>
+        <div id="bossHealthTrack">
+          <div id="bossHealthFill"></div>
+        </div>
+      </div>
+
+      <!-- Live Blue Prince Minimap -->
+      <div id="minimapContainer" style="display: none">
+        <div id="minimapGrid"></div>
+      </div>
+
+      <!-- Atmospheric Toast Banner -->
+      <div id="toastBanner"></div>
+
+      <div id="debugOverlay" style="display: none"></div>
+      <div
+        id="debugLog"
+        style="
+          position: absolute;
+          top: 220px;
+          left: 6px;
+          z-index: 100;
+          pointer-events: none;
+          font-family: monospace;
+          font-size: 11px;
+          color: #f80;
+          text-shadow: 1px 1px 2px #000;
+          line-height: 1.5;
+        "
+      ></div>
 
       <div id="transitionOverlay"></div>
-      <div id="gameOverOverlay" class="overlay">GAME OVER</div>
+
+      <!-- Blue Prince 3-Card Room Draft Modal -->
+      <div id="draftModal" class="overlay modal-panel" style="display: none">
+        <div class="draft-header">
+          <h2>DRAFT CHAMBER</h2>
+          <p id="draftSubtitle">CHOOSE THE NEXT TILE</p>
+        </div>
+        <div id="draftCards" class="draft-cards"></div>
+        <div class="draft-actions">
+          <button id="draftRerollBtn" class="action-btn">REROLL (🎲 2)</button>
+          <button id="draftCancelBtn" class="action-btn secondary">STEP BACK</button>
+        </div>
+      </div>
+
+      <!-- Forge Blessing / Armory Weapon Choice Modal -->
+      <div id="choiceModal" class="overlay modal-panel" style="display: none">
+        <div class="draft-header">
+          <h2 id="choiceTitle">CHOOSE</h2>
+          <p id="choiceSubtitle"></p>
+        </div>
+        <div id="choiceCards" class="draft-cards"></div>
+        <div class="draft-actions">
+          <button id="choiceSkipBtn" class="action-btn secondary">LEAVE</button>
+        </div>
+      </div>
+
+      <!-- Game Over & Victory Overlays -->
+      <div id="gameOverOverlay" class="overlay">
+        <div class="end-title">GAME OVER</div>
+        <div id="gameOverStats" class="end-stats"></div>
+        <div class="end-prompt">( TAP TO RETRY )</div>
+      </div>
+
+      <div id="victoryOverlay" class="overlay" style="display: none">
+        <div class="end-title victory">SANCTUM CONQUERED</div>
+        <div id="victoryStats" class="end-stats"></div>
+        <div class="end-prompt">( TAP TO PLAY AGAIN )</div>
+      </div>
+
+      <!-- Start Screen with Map Size Selector -->
       <div id="startModal" class="overlay">
         <h1>EIXUT</h1>
-        <p id="hell">Explore hell</p>
+        <p id="hell">Draft the manor · Break the seals · Claim the Sanctum</p>
+
+        <div class="map-size-selector" id="mapSizeSelector">
+          <button class="size-btn" data-w="5" data-h="5">
+            5×5<span>SHORT · 2 SEALS</span>
+          </button>
+          <button class="size-btn active" data-w="5" data-h="7">
+            7×5<span>STANDARD · 2 SEALS</span>
+          </button>
+          <button class="size-btn" data-w="5" data-h="10">
+            10×5<span>LONG · 3 SEALS</span>
+          </button>
+        </div>
+
         <ul>
           <li>
             <span class="key">SWIPE</span>
-            <span class="action">to move and dodge</span>
+            <span class="action">dash &amp; dodge</span>
           </li>
           <li>
             <span class="key">HOLD + SWIPE</span>
-            <span class="action">to attack</span>
+            <span class="action">aim &amp; attack</span>
           </li>
           <li>
             <span class="key">LONG HOLD + SWIPE</span>
-            <span class="action">to hard attack</span>
+            <span class="action">heavy strike</span>
           </li>
           <li>
-            <span class="key">TAP</span> <span class="action">to shield</span>
+            <span class="key">TAP</span>
+            <span class="action">parry shield</span>
           </li>
-          <hr />
-          <br />
-          <li>Best played on mobile (portrait)</li>
         </ul>
         <p class="start-text">( TAP TO START )</p>
       </div>
@@ -83,8 +177,6 @@
             },
           );
         });
-      } else {
-        console.info("Service workers not available on this device");
       }
     </script>
   </body>

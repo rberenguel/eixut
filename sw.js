@@ -17,6 +17,7 @@ const urlsToCache = [
   "./js/modules/item.js",
   "./js/modules/particles.js",
   "./js/modules/player.js",
+  "./js/modules/roomCatalog.js",
   "./js/modules/state.js",
   "./js/modules/textureGenerator.js",
   "./js/modules/ui.js",
