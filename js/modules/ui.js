@@ -122,18 +122,10 @@ export function flashEnergyBar() {
 }
 
 /**
- * Render the live Blue Prince minimap in the top-right corner.
+ * Shared map grid renderer used by both the corner minimap and the Draft modal map.
  */
-export function updateMinimap() {
-  const container = document.getElementById("minimapContainer");
-  const gridEl = document.getElementById("minimapGrid");
-  if (!container || !gridEl || !state.map) return;
-
-  if (state.gameState === "paused") {
-    container.style.display = "none";
-    return;
-  }
-  container.style.display = "block";
+function renderMapGrid(gridEl, { targetCoords = null, previewCard = null } = {}) {
+  if (!gridEl || !state.map) return;
 
   const { width, height } = state.map;
   gridEl.style.gridTemplateColumns = `repeat(${width}, auto)`;
@@ -160,8 +152,25 @@ export function updateMinimap() {
       const cell = document.createElement("div");
       cell.className = "mm-cell";
       const room = state.map.getRoom(x, y);
+      const isTarget =
+        targetCoords && targetCoords.x === x && targetCoords.y === y;
 
-      if (room) {
+      if (isTarget) {
+        cell.classList.add("target");
+        if (previewCard) {
+          cell.textContent = previewCard.template.icon;
+          cell.style.borderColor = previewCard.template.accentColor;
+          for (const dir of DIRS) {
+            if (previewCard.doors[dir]) {
+              const notch = document.createElement("span");
+              notch.className = "mm-door undrafted " + dir[0];
+              cell.appendChild(notch);
+            }
+          }
+        } else {
+          cell.textContent = "?";
+        }
+      } else if (room) {
         cell.classList.add("drafted");
         if (room.cleared) cell.classList.add("cleared");
         if (room.type === "sanctum") {
@@ -188,7 +197,6 @@ export function updateMinimap() {
           cell.textContent = "▲";
         }
 
-        // Draw tiny door notches for open doors
         if (room.type !== "sanctum") {
           for (const dir of DIRS) {
             const status = state.map.getDoorStatus(x, y, dir);
@@ -210,6 +218,22 @@ export function updateMinimap() {
       gridEl.appendChild(cell);
     }
   }
+}
+
+/**
+ * Render the live minimap in the top-right corner.
+ */
+export function updateMinimap() {
+  const container = document.getElementById("minimapContainer");
+  const gridEl = document.getElementById("minimapGrid");
+  if (!container || !gridEl || !state.map) return;
+
+  if (state.gameState === "paused") {
+    container.style.display = "none";
+    return;
+  }
+  container.style.display = "block";
+  renderMapGrid(gridEl);
 }
 
 /**
@@ -256,10 +280,14 @@ function buildRoomBlueprintSvg(card) {
 export function showDraftModal(pendingDraft, onSelect, onReroll, onCancel) {
   const modal = document.getElementById("draftModal");
   const cardsEl = document.getElementById("draftCards");
+  const draftMapGrid = document.getElementById("draftMapGrid");
   const subtitleEl = document.getElementById("draftSubtitle");
   const rerollBtn = document.getElementById("draftRerollBtn");
   const cancelBtn = document.getElementById("draftCancelBtn");
   if (!modal || !cardsEl) return;
+
+  const targetCoords = { x: pendingDraft.targetX, y: pendingDraft.targetY };
+  renderMapGrid(draftMapGrid, { targetCoords });
 
   const dirLabel = pendingDraft.dir.toUpperCase();
   const sealsLeft = Math.max(0, state.sealsRequired - state.sealsBroken);
@@ -296,6 +324,13 @@ export function showDraftModal(pendingDraft, onSelect, onReroll, onCancel) {
       }
       <div class="draft-card-meta">${card.template.rewardText}</div>
     `;
+
+    btn.addEventListener("mouseenter", () => {
+      renderMapGrid(draftMapGrid, { targetCoords, previewCard: card });
+    });
+    btn.addEventListener("mouseleave", () => {
+      renderMapGrid(draftMapGrid, { targetCoords });
+    });
 
     btn.addEventListener("click", (e) => {
       e.stopPropagation();

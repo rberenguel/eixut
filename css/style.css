@@ -562,14 +562,72 @@ body {
   letter-spacing: 0.08em;
 }
 
+.draft-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  max-width: 960px;
+  width: 100%;
+}
+
+.draft-map-wrap {
+  background: rgba(8, 10, 16, 0.9);
+  border: 1px solid rgba(100, 170, 220, 0.35);
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.draft-map-label {
+  font-family: monospace;
+  font-size: 10px;
+  color: #88bbdd;
+  letter-spacing: 0.14em;
+}
+
+#draftMapGrid {
+  display: grid;
+  gap: 4px;
+}
+
+#draftMapGrid .mm-cell {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+
+.mm-cell.target {
+  background: rgba(0, 170, 255, 0.25) !important;
+  border: 2px solid #33ddff !important;
+  color: #66eeff;
+  box-shadow: 0 0 12px rgba(40, 200, 255, 0.75);
+  animation: targetPulse 1.2s infinite ease-in-out;
+  z-index: 3;
+}
+
+@keyframes targetPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 8px rgba(40, 200, 255, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 16px rgba(80, 225, 255, 0.95);
+  }
+}
+
 .draft-cards {
   display: flex;
   gap: 14px;
   justify-content: center;
   align-items: stretch;
   flex-wrap: wrap;
-  max-width: 780px;
-  width: 100%;
+  flex: 1 1 auto;
+  max-width: 720px;
 }
 
 .draft-card {
@@ -669,6 +727,22 @@ body {
   background: rgba(40, 42, 52, 0.75);
   border-color: rgba(255, 255, 255, 0.28);
   color: #bbb;
+}
+
+@media (max-width: 780px) {
+  .draft-body {
+    flex-direction: column;
+    gap: 12px;
+  }
+  #draftMapGrid .mm-cell {
+    width: 16px;
+    height: 16px;
+    font-size: 8px;
+  }
+  .draft-map-wrap {
+    padding: 6px 8px;
+    gap: 4px;
+  }
 }
 
 @media (max-width: 640px) {
