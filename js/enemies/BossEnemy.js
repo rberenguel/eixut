@@ -314,8 +314,10 @@ export class HollowWarden extends BaseEnemy {
         const sp = Math.max(0, Math.min(1, 1 - this.timer / 0.34));
         this.bladePivot.rotation.y = -Math.PI * 0.85 + Math.PI * 1.65 * sp;
 
-        if (!this.hasDealtDamage && dist < 3.0) {
-          if (state.shieldTimer > 0) {
+        const inFrontCone = dist < 2.95 && toPlayer.dot(this.attackDir) > 0.2;
+
+        if (!this.hasDealtDamage && inFrontCone) {
+          if (state.shieldTimer > 0 && sp >= 0.12 && sp <= 0.88) {
             // Parrying the Boss's cleave staggers it for a big punish!
             this.hasDealtDamage = true;
             this.enterStun(1.9);
@@ -330,6 +332,8 @@ export class HollowWarden extends BaseEnemy {
             showToast("WARDEN PARRIED!", 1400, "#55eeff");
             return;
           } else if (
+            sp >= 0.3 &&
+            sp <= 0.84 &&
             !isPlayerDashInvulnerable() &&
             state.playerInvincibilityTimer <= 0
           ) {

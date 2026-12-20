@@ -266,7 +266,7 @@ export function showDraftModal(pendingDraft, onSelect, onReroll, onCancel) {
   subtitleEl.textContent =
     sealsLeft > 0
       ? `HEADING ${dirLabel} · ${sealsLeft} SEAL${sealsLeft > 1 ? "S" : ""} REMAINING`
-      : `HEADING ${dirLabel} · SANCTUM UNSEALED`;
+      : `HEADING ${dirLabel} · THRONE UNSEALED`;
 
   cardsEl.innerHTML = "";
 
@@ -291,7 +291,7 @@ export function showDraftModal(pendingDraft, onSelect, onReroll, onCancel) {
       <div class="draft-card-badge">${exitLabel} · ${enemyLabel}</div>
       ${
         card.connectsSanctum
-          ? `<div class="draft-card-sanctum-tag">👑 CONNECTS TO SANCTUM</div>`
+          ? `<div class="draft-card-sanctum-tag">👑 CONNECTS TO THRONE</div>`
           : ""
       }
       <div class="draft-card-meta">${card.template.rewardText}</div>

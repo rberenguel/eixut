@@ -291,7 +291,7 @@ function startGame() {
   state.lastFrameTime = performance.now() / 1000;
   updateUI();
   showToast(
-    `BREAK ${state.sealsRequired} SEALS TO UNSEAL THE SANCTUM`,
+    `BREAK ${state.sealsRequired} SEALS TO UNSEAL THE THRONE`,
     2800,
     "#ff3355",
   );
@@ -1522,11 +1522,11 @@ function updateRoomInteractable(deltaTime) {
       updateUI();
 
       if (allBroken) {
-        showToast("THE SANCTUM IS UNSEALED!", 3200, "#ffdd44");
+        showToast("THE THRONE IS UNSEALED!", 3200, "#ffdd44");
       } else {
         const rem = state.sealsRequired - state.sealsBroken;
         showToast(
-          `SANCTUM SEAL BROKEN (${state.sealsBroken}/${state.sealsRequired}) · ${rem} LEFT`,
+          `THRONE SEAL BROKEN (${state.sealsBroken}/${state.sealsRequired}) · ${rem} LEFT`,
           2600,
           "#ff3355",
         );
@@ -1539,7 +1539,7 @@ function updateRoomInteractable(deltaTime) {
       createImpactFlare(new THREE.Vector3(inter.position.x, 1.2, inter.position.z));
       sound.playPickup();
       updateUI();
-      showToast("SANCTUARY HEALED +2 HEARTS", 2200, "#44ee88");
+      showToast("STILL SPRING HEALED +2 HEARTS", 2200, "#44ee88");
     } else if (inter.type === "forge") {
       // Fixed seeded offerings per Forge room (never re-rolled on leave/revisit)
       if (!room.forgeOffers) {
@@ -1573,7 +1573,7 @@ function updateRoomInteractable(deltaTime) {
       sound.playDraftOpen();
 
       showChoiceModal(
-        "BLOOD FORGE",
+        "HELLFORGE",
         "CHOOSE A PERMANENT BLESSING",
         options,
         (picked) => {
@@ -1706,7 +1706,7 @@ function openArmoryChoice(inter, room) {
   const weaponOptions = room.armoryOffers;
 
   showChoiceModal(
-    "THE ARMORY",
+    "IRON CHARNEL",
     `CURRENTLY EQUIPPED: ${getWeapon(state.equippedWeapon).name}`,
     weaponOptions,
     (picked) => {
@@ -1745,7 +1745,7 @@ function checkRoomCompletion() {
 
     if (room.category === "gauntlet" && !room.rewardClaimed) {
       createInteractablePedestal("forge", false, 0, 0);
-      showToast("OSSUARY CLEARED · CLAIM YOUR BLESSING!", 2400, "#cc66ff");
+      showToast("SLAUGHTER PIT CLEARED · CLAIM BLESSING!", 2400, "#cc66ff");
     } else if (room.grantsDiceCount > 0) {
       state.rerollDice += room.grantsDiceCount;
       showToast(`+${room.grantsDiceCount} REROLL DICE`, 1800, "#55ccff");
@@ -1755,9 +1755,9 @@ function checkRoomCompletion() {
     } else if (room.category === "seal" && !room.sealBroken) {
       showToast("SHATTER THE CRIMSON SEAL!", 2000, "#ff3355");
     } else if (room.category === "armory" && !room.rewardClaimed) {
-      showToast("ARMORY UNLOCKED · INSPECT PEDESTAL", 2000, "#ffaa33");
+      showToast("WEAPON PEDESTAL UNLOCKED", 2000, "#ffaa33");
     } else if (room.category === "forge" && !room.rewardClaimed) {
-      showToast("BLOOD FORGE READY · CLAIM BLESSING", 2000, "#cc66ff");
+      showToast("HELLFORGE READY · CLAIM BLESSING", 2000, "#cc66ff");
     }
 
     updateDoors();
@@ -1925,7 +1925,7 @@ function handleRoomTransitions() {
         stopDash(false);
         sound.playNoEnergy();
         showToast(
-          `SANCTUM SEALED · BREAK ${rem} MORE SEAL${rem > 1 ? "S" : ""}`,
+          `THRONE SEALED · BREAK ${rem} MORE SEAL${rem > 1 ? "S" : ""}`,
           2200,
           "#ff3355",
         );
@@ -2189,7 +2189,7 @@ function restartGame() {
   state.lastFrameTime = performance.now() / 1000;
   state.gameState = "playing";
   showToast(
-    `BREAK ${state.sealsRequired} SEALS TO UNSEAL THE SANCTUM`,
+    `BREAK ${state.sealsRequired} SEALS TO UNSEAL THE THRONE`,
     2500,
     "#ff3355",
   );

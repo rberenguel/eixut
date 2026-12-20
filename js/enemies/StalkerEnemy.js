@@ -143,8 +143,18 @@ export class StalkerEnemy extends BaseEnemy {
   }
 
   onHit(isHard) {
-    if (isHard && this.state === "windup") {
-      this.enterStun(0.9);
+    // Striking a Stalker while it is preparing its swing interrupts the windup!
+    if (this.state === "windup") {
+      if (isHard) {
+        this.enterStun(1.2);
+      } else {
+        this.state = "recover";
+        this.stateTimer = 0.45;
+        this.velocity.set(0, 0, 0);
+        this.material.color.copy(BASE_COLOR);
+        this.bladePivot.rotation.y = -Math.PI * 0.45;
+        if (this.telegraphFan) this.telegraphFan.visible = false;
+      }
     }
   }
 
@@ -201,7 +211,7 @@ export class StalkerEnemy extends BaseEnemy {
 
         if (dist <= 2.45) {
           this.state = "windup";
-          this.stateTimer = 0.48;
+          this.stateTimer = 0.62;
           this.attackDir.copy(toPlayer);
           this.velocity.set(0, 0, 0);
           this.hasDealtDamage = false;
@@ -214,7 +224,7 @@ export class StalkerEnemy extends BaseEnemy {
       case "windup": {
         this.velocity.set(0, 0, 0);
         this.stateTimer -= deltaTime;
-        const p = Math.max(0, Math.min(1, 1 - this.stateTimer / 0.48));
+        const p = Math.max(0, Math.min(1, 1 - this.stateTimer / 0.62));
         this.material.color.lerpColors(BASE_COLOR, WINDUP_COLOR, p);
         this.bladePivot.rotation.y = -Math.PI * (0.45 + 0.25 * p);
 
@@ -227,7 +237,6 @@ export class StalkerEnemy extends BaseEnemy {
             0.04,
             this.mesh.position.z,
           );
-          // Align fan center (+X in ring local -> +Z after z-rot = -pi/2)
           this.telegraphFan.rotation.set(-Math.PI / 2, 0, angle - Math.PI / 2);
           this.telegraphMat.opacity = 0.22 + 0.45 * p;
           this.telegraphMat.color.setHex(p > 0.8 ? 0xffaaaa : 0xff2244);
@@ -236,8 +245,8 @@ export class StalkerEnemy extends BaseEnemy {
 
         if (this.stateTimer <= 0) {
           this.state = "slashing";
-          this.stateTimer = 0.18;
-          this.velocity.copy(this.attackDir).multiplyScalar(9.5);
+          this.stateTimer = 0.22;
+          this.velocity.copy(this.attackDir).multiplyScalar(8.5);
           this.material.color.copy(BASE_COLOR);
           if (this.telegraphFan) this.telegraphFan.visible = false;
           createDashDust(this.mesh.position, this.attackDir, 3);
@@ -248,50 +257,52 @@ export class StalkerEnemy extends BaseEnemy {
 
       case "slashing": {
         this.stateTimer -= deltaTime;
-        const sp = Math.max(0, Math.min(1, 1 - this.stateTimer / 0.18));
+        const sp = Math.max(0, Math.min(1, 1 - this.stateTimer / 0.22));
         this.bladePivot.rotation.y = -Math.PI * 0.7 + Math.PI * 1.35 * sp;
 
-        if (!this.hasDealtDamage && dist < 2.2) {
-          const dot = toPlayer.dot(this.attackDir);
-          if (dot > 0.25 || dist < 1.1) {
-            if (state.shieldTimer > 0) {
-              // Crisp Bleak Sword melee parry!
-              this.hasDealtDamage = true;
-              this.enterStun(SHIELD_STUN_DURATION);
-              this.knockbackVelocity
-                .copy(this.attackDir)
-                .negate()
-                .multiplyScalar(11.0);
-              state.playerEnergy = Math.min(
-                PLAYER_MAX_ENERGY,
-                state.playerEnergy + PARRY_ENERGY_REWARD,
-              );
-              createImpactFlare(this.mesh.position);
-              triggerHitstop(HITSTOP_PARRY);
-              startHardScreenShake(this.attackDir);
-              sound.playParry();
-              return;
-            } else if (
-              !isPlayerDashInvulnerable() &&
-              state.playerInvincibilityTimer <= 0
-            ) {
-              this.hasDealtDamage = true;
-              state.playerHealth--;
-              state.playerInvincibilityTimer = PLAYER_INVINCIBILITY_DURATION;
-              setPlayerBodyColor(0x555555);
-              createPlayerHitExplosion(state.player.position);
-              triggerHitstop(HITSTOP_PLAYER_HIT);
-              startHardScreenShake(this.attackDir);
-              sound.playPlayerHit();
-              state.arenaBorderFlashTimer = ARENA_BORDER_FLASH_DURATION;
-              updateUI();
-              if (state.playerHealth <= 0 && state.gameState === "playing") {
-                state.gameState = "playerDying";
-                state.gameOverTimer = PLAYER_DEATH_DURATION;
-                state.player.visible = false;
-                state.shield.visible = false;
-                createPlayerExplosion(state.player.position);
-              }
+        // Parry window is generous (sp 0.14..0.86); damage ONLY occurs during the actual visible forward swing (sp 0.34..0.82) and in front of the blade!
+        const inFrontCone = dist < 2.1 && toPlayer.dot(this.attackDir) > 0.3;
+
+        if (!this.hasDealtDamage && inFrontCone) {
+          if (state.shieldTimer > 0 && sp >= 0.14 && sp <= 0.86) {
+            // Crisp Bleak Sword melee parry!
+            this.hasDealtDamage = true;
+            this.enterStun(SHIELD_STUN_DURATION);
+            this.knockbackVelocity
+              .copy(this.attackDir)
+              .negate()
+              .multiplyScalar(11.0);
+            state.playerEnergy = Math.min(
+              PLAYER_MAX_ENERGY,
+              state.playerEnergy + PARRY_ENERGY_REWARD,
+            );
+            createImpactFlare(this.mesh.position);
+            triggerHitstop(HITSTOP_PARRY);
+            startHardScreenShake(this.attackDir);
+            sound.playParry();
+            return;
+          } else if (
+            sp >= 0.34 &&
+            sp <= 0.82 &&
+            !isPlayerDashInvulnerable() &&
+            state.playerInvincibilityTimer <= 0
+          ) {
+            this.hasDealtDamage = true;
+            state.playerHealth--;
+            state.playerInvincibilityTimer = PLAYER_INVINCIBILITY_DURATION;
+            setPlayerBodyColor(0x555555);
+            createPlayerHitExplosion(state.player.position);
+            triggerHitstop(HITSTOP_PLAYER_HIT);
+            startHardScreenShake(this.attackDir);
+            sound.playPlayerHit();
+            state.arenaBorderFlashTimer = ARENA_BORDER_FLASH_DURATION;
+            updateUI();
+            if (state.playerHealth <= 0 && state.gameState === "playing") {
+              state.gameState = "playerDying";
+              state.gameOverTimer = PLAYER_DEATH_DURATION;
+              state.player.visible = false;
+              state.shield.visible = false;
+              createPlayerExplosion(state.player.position);
             }
           }
         }

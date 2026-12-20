@@ -64,7 +64,7 @@ export class MapGenerator {
 
     this.grid[startY][startX] = {
       id: "entrance",
-      name: "ENTRANCE HALL",
+      name: "ASHEN GATE",
       type: "entrance",
       category: "entrance",
       icon: "▲",
@@ -83,7 +83,7 @@ export class MapGenerator {
 
     this.grid[0][startX] = {
       id: "sanctum",
-      name: "THE SANCTUM",
+      name: "THRONE OF CINDER",
       type: "sanctum",
       category: "sanctum",
       icon: "👑",

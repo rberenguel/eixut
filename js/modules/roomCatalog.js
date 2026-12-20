@@ -1,4 +1,4 @@
-// Blue Prince-inspired room catalog & doorway geometry helpers
+// Hell-themed room catalog & doorway geometry helpers
 
 export const DIRS = ["north", "east", "south", "west"];
 
@@ -31,12 +31,10 @@ export const SHAPES = {
 
 /**
  * Rotate a shape defined for entering from SOUTH (moving NORTH)
- * so that its entry door matches `enterFromDir` (e.g. if player walks EAST
- * into the new room, they enter the new room from its WEST wall).
+ * so that its entry door matches `enterFromDir`.
  */
 export function rotateShapeForEntry(shapeName, enterFromDir) {
   const baseDirs = SHAPES[shapeName] || SHAPES.deadend;
-  // Index of "south" is 2 in DIRS = ["north", "east", "south", "west"]
   const southIdx = 2;
   const targetIdx = DIRS.indexOf(enterFromDir);
   const shift = (targetIdx - southIdx + 4) % 4;
@@ -51,49 +49,49 @@ export function rotateShapeForEntry(shapeName, enterFromDir) {
 }
 
 export const ROOM_TEMPLATES = [
-  // --- COMBAT CORRIDORS & HALLS ---
+  // --- COMBAT CORRIDORS & CHASMS ---
   {
     id: "crypt_corridor",
-    name: "CRYPT CORRIDOR",
+    name: "SCORCHED PASSAGE",
     category: "combat",
     icon: "⚔",
     shape: "straight",
     baseEnemies: 2,
-    rewardText: "Direct path onward",
+    rewardText: "Direct path deeper",
     theme: "crypt",
-    accentColor: "#8899aa",
+    accentColor: "#998888",
     weight: 14,
     maxPerRun: 99,
   },
   {
     id: "stone_bend_l",
-    name: "WEST GALLERY",
+    name: "BRIMSTONE BEND",
     category: "combat",
     icon: "⚔",
     shape: "left",
     baseEnemies: 2,
     rewardText: "Flanking turn · +1 Die chance",
     theme: "crypt",
-    accentColor: "#8899aa",
+    accentColor: "#998888",
     weight: 10,
     maxPerRun: 99,
   },
   {
     id: "stone_bend_r",
-    name: "EAST GALLERY",
+    name: "CHARRED TURN",
     category: "combat",
     icon: "⚔",
     shape: "right",
     baseEnemies: 2,
     rewardText: "Flanking turn · +1 Die chance",
     theme: "crypt",
-    accentColor: "#8899aa",
+    accentColor: "#998888",
     weight: 10,
     maxPerRun: 99,
   },
   {
     id: "cloister_t",
-    name: "CLOISTER",
+    name: "BONE CROSSING",
     category: "combat",
     icon: "⚔",
     shape: "tee",
@@ -101,13 +99,13 @@ export const ROOM_TEMPLATES = [
     rewardText: "2 new exits · +1 Die",
     grantsDie: true,
     theme: "cloister",
-    accentColor: "#77aacc",
+    accentColor: "#aa8877",
     weight: 11,
     maxPerRun: 99,
   },
   {
     id: "nave_tl",
-    name: "SUNKEN NAVE",
+    name: "CINDER GORGE",
     category: "combat",
     icon: "⚔",
     shape: "tee_left",
@@ -115,13 +113,13 @@ export const ROOM_TEMPLATES = [
     rewardText: "2 new exits · +1 Die",
     grantsDie: true,
     theme: "cloister",
-    accentColor: "#77aacc",
+    accentColor: "#aa8877",
     weight: 10,
     maxPerRun: 99,
   },
   {
     id: "nave_tr",
-    name: "ASHEN NAVE",
+    name: "SULFUR RIFT",
     category: "combat",
     icon: "⚔",
     shape: "tee_right",
@@ -129,13 +127,13 @@ export const ROOM_TEMPLATES = [
     rewardText: "2 new exits · +1 Die",
     grantsDie: true,
     theme: "cloister",
-    accentColor: "#77aacc",
+    accentColor: "#aa8877",
     weight: 10,
     maxPerRun: 99,
   },
   {
     id: "ossuary_cross",
-    name: "OSSUARY",
+    name: "SLAUGHTER PIT",
     category: "gauntlet",
     icon: "☠",
     shape: "cross",
@@ -143,7 +141,7 @@ export const ROOM_TEMPLATES = [
     rewardText: "3 exits · Blessing + Die",
     grantsDie: true,
     theme: "ossuary",
-    accentColor: "#cc4455",
+    accentColor: "#cc3344",
     weight: 8,
     maxPerRun: 4,
   },
@@ -151,12 +149,12 @@ export const ROOM_TEMPLATES = [
   // --- HAZARD ROOMS ---
   {
     id: "furnace_hall",
-    name: "FURNACE HALL",
+    name: "SMELTING HALL",
     category: "hazard",
     icon: "🔥",
     shape: "straight",
     baseEnemies: 2,
-    rewardText: "Fire grates hurt all · +1 Die",
+    rewardText: "Fire grates burn all · +1 Die",
     grantsDie: true,
     theme: "furnace",
     accentColor: "#ff6622",
@@ -165,27 +163,27 @@ export const ROOM_TEMPLATES = [
   },
   {
     id: "spike_junction",
-    name: "IRON GAUNTLET",
+    name: "SCORCHING CRUCIBLE",
     category: "hazard",
     icon: "🔥",
     shape: "tee",
     baseEnemies: 3,
-    rewardText: "Floor hazards · 2 exits",
+    rewardText: "Fire grates · 2 exits",
     theme: "furnace",
     accentColor: "#ff6622",
     weight: 6,
     maxPerRun: 4,
   },
 
-  // --- SEAL CHAMBERS (Blue Prince Boss Unlock Mechanisms!) ---
+  // --- SEAL CHAMBERS (Boss Throne Unlock Mechanisms) ---
   {
     id: "bell_tower",
-    name: "BELL TOWER",
+    name: "PYRE OF CHAINS",
     category: "seal",
     icon: "◈",
     shape: "deadend",
     baseEnemies: 2,
-    rewardText: "SANCTUM SEAL · Dead-end",
+    rewardText: "THRONE SEAL · Dead-end",
     theme: "seal",
     accentColor: "#ff2244",
     weight: 7,
@@ -193,12 +191,12 @@ export const ROOM_TEMPLATES = [
   },
   {
     id: "seal_observatory",
-    name: "OBSERVATORY",
+    name: "ALTAR OF OATHS",
     category: "seal",
     icon: "◈",
     shape: "straight",
     baseEnemies: 3,
-    rewardText: "SANCTUM SEAL · 1 exit",
+    rewardText: "THRONE SEAL · 1 exit",
     theme: "seal",
     accentColor: "#ff2244",
     weight: 6,
@@ -206,22 +204,22 @@ export const ROOM_TEMPLATES = [
   },
   {
     id: "seal_vault",
-    name: "SEAL VAULT",
+    name: "BOUND VAULT",
     category: "seal",
     icon: "◈",
     shape: "left",
     baseEnemies: 3,
-    rewardText: "SANCTUM SEAL · L-turn",
+    rewardText: "THRONE SEAL · L-turn",
     theme: "seal",
     accentColor: "#ff2244",
     weight: 5,
     maxPerRun: 3,
   },
 
-  // --- HIGH-REWARD DEAD ENDS & SPECIAL ROOMS ---
+  // --- HIGH-REWARD DEAD ENDS & SPECIAL CHAMBERS ---
   {
     id: "armory",
-    name: "ARMORY",
+    name: "IRON CHARNEL",
     category: "armory",
     icon: "⚒",
     shape: "deadend",
@@ -234,7 +232,7 @@ export const ROOM_TEMPLATES = [
   },
   {
     id: "war_room",
-    name: "WAR ROOM",
+    name: "BLADE OSSUARY",
     category: "armory",
     icon: "⚒",
     shape: "right",
@@ -247,7 +245,7 @@ export const ROOM_TEMPLATES = [
   },
   {
     id: "forge",
-    name: "BLOOD FORGE",
+    name: "HELLFORGE",
     category: "forge",
     icon: "✦",
     shape: "deadend",
@@ -260,7 +258,7 @@ export const ROOM_TEMPLATES = [
   },
   {
     id: "chapel",
-    name: "CHAPEL",
+    name: "STILL SPRING",
     category: "chapel",
     icon: "♥",
     shape: "deadend",
@@ -273,7 +271,7 @@ export const ROOM_TEMPLATES = [
   },
   {
     id: "dice_parlor",
-    name: "PARLOR",
+    name: "FATE'S CLEFT",
     category: "chapel",
     icon: "🎲",
     shape: "left",
