@@ -128,13 +128,15 @@ export function getWeapon(id) {
   return WEAPONS[id] || WEAPONS.sword;
 }
 
-export function getArmoryWeaponOptions(currentWeaponId, count = 2) {
+export function getArmoryWeaponOptions(
+  currentWeaponId,
+  count = 2,
+  rng = Math.random,
+) {
   const pool = Object.values(WEAPONS).filter((w) => w.id !== currentWeaponId);
-  // Shuffle
   for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
-  // Ensure at least one exciting non-sword option if current is sword
   return pool.slice(0, count);
 }

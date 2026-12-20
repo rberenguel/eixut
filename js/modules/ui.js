@@ -365,6 +365,13 @@ export function showChoiceModal(title, subtitle, items, onPick, onSkip) {
     if (onSkip) onSkip();
   };
 
+  modal.onclick = (e) => {
+    if (e.target === modal) {
+      hideChoiceModal();
+      if (onSkip) onSkip();
+    }
+  };
+
   modal.style.display = "flex";
 }
 

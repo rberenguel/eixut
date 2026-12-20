@@ -5,11 +5,14 @@ import {
   ROOM_TEMPLATES,
   rotateShapeForEntry,
 } from "./modules/roomCatalog.js";
+import { createMulberry32, deriveSeed } from "./modules/rng.js";
 
 export class MapGenerator {
-  constructor(width = 5, height = 7) {
+  constructor(width = 5, height = 7, runSeed = 1) {
     this.width = width;
     this.height = height;
+    this.runSeed = runSeed >>> 0;
+    this.rng = createMulberry32(deriveSeed(this.runSeed, "map"));
     this.grid = this.createGrid();
     this.draftCount = 0;
     this.draftsSinceLastSeal = 0;
@@ -43,9 +46,11 @@ export class MapGenerator {
    * - Locked Boss Sanctum at top-center (accessible from S, W, E once unsealed)
    * - All other cells start empty and are drafted tile-by-tile through doors!
    */
-  initBluePrince(width = 5, height = 7) {
+  initBluePrince(width = 5, height = 7, runSeed = this.runSeed) {
     this.width = width;
     this.height = height;
+    this.runSeed = runSeed >>> 0;
+    this.rng = createMulberry32(deriveSeed(this.runSeed, "map", width, height));
     this.grid = this.createGrid();
     this.draftCount = 0;
     this.draftsSinceLastSeal = 0;
@@ -274,7 +279,7 @@ export class MapGenerator {
         }
         totalWeight += w;
       }
-      let r = Math.random() * totalWeight;
+      let r = this.rng() * totalWeight;
       for (const c of filtered) {
         let w = c.template.weight;
         if (c.connectsSanctum) w *= 2.5;
@@ -319,7 +324,7 @@ export class MapGenerator {
       const specialPool = eligible.filter((c) =>
         ["armory", "forge", "chapel", "seal"].includes(c.template.category),
       );
-      if (Math.random() < 0.72) {
+      if (this.rng() < 0.72) {
         const picked = pickWeighted(specialPool, usedIds);
         if (picked) {
           cards.push(picked);
@@ -343,9 +348,9 @@ export class MapGenerator {
       usedIds.add(picked.template.id);
     }
 
-    // Shuffle card display order so guaranteed slots aren't always left-most
+    // Shuffle card display order deterministically with the run's Mulberry32 PRNG
     for (let i = cards.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(this.rng() * (i + 1));
       [cards[i], cards[j]] = [cards[j], cards[i]];
     }
 
@@ -384,7 +389,10 @@ export class MapGenerator {
       items: [],
       sealBroken: false,
       rewardClaimed: false,
-      layoutSeed: Math.abs(x * 17 + y * 31 + this.draftCount * 7),
+      armoryOffers: null,
+      forgeOffers: null,
+      roomSeed: deriveSeed(this.runSeed, "room", x, y, template.id),
+      layoutSeed: deriveSeed(this.runSeed, "layout", x, y) % 1000,
     };
 
     this.grid[y][x] = room;

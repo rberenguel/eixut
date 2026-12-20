@@ -119,6 +119,8 @@ export const state = {
   reusableVector3: new THREE.Vector3(),
 
   map: null,
+  runSeed: 0,
+  rng: Math.random,
   mapWidth: 5,
   mapHeight: 7,
   currentRoom: { x: 2, y: 6 },

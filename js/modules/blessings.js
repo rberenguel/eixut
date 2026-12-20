@@ -67,10 +67,10 @@ export function addBlessing(blessing) {
   }
 }
 
-export function getBlessingOptions(count = 2) {
+export function getBlessingOptions(count = 2, rng = Math.random) {
   const pool = BLESSINGS.filter((b) => !hasBlessing(b.id));
   for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
   return pool.slice(0, count);

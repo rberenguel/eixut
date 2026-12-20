@@ -50,6 +50,12 @@ import {
   getBlessingOptions,
 } from "./modules/blessings.js";
 import { getWeapon, getArmoryWeaponOptions } from "./modules/weapons.js";
+import {
+  generateRunSeed,
+  formatSeed,
+  createMulberry32,
+  deriveSeed,
+} from "./modules/rng.js";
 import { sound } from "./modules/audio.js";
 import { MapGenerator } from "./map.js";
 import { DIRS, DIR_DELTA, OPPOSITE_DIR } from "./modules/roomCatalog.js";
@@ -83,8 +89,14 @@ const needsStandalone = () => {
 };
 
 function initMapAndRun() {
-  state.map = new MapGenerator(state.mapWidth, state.mapHeight);
-  const start = state.map.initBluePrince(state.mapWidth, state.mapHeight);
+  state.runSeed = generateRunSeed();
+  state.rng = createMulberry32(state.runSeed);
+  state.map = new MapGenerator(state.mapWidth, state.mapHeight, state.runSeed);
+  const start = state.map.initBluePrince(
+    state.mapWidth,
+    state.mapHeight,
+    state.runSeed,
+  );
   state.currentRoom = { x: start.x, y: start.y };
   state.sealsBroken = 0;
   state.sealsRequired = state.map.sealsRequired;
@@ -1481,7 +1493,17 @@ function updateRoomInteractable(deltaTime) {
 
   const dx = state.player.position.x - inter.position.x;
   const dz = state.player.position.z - inter.position.z;
-  if (dx * dx + dz * dz < 1.65 * 1.65) {
+  const distSq = dx * dx + dz * dz;
+
+  // If the player dismissed/left this pedestal, require stepping clearly away before re-opening
+  if (inter.requireStepAway) {
+    if (distSq > 2.45 * 2.45) {
+      inter.requireStepAway = false;
+    }
+    return;
+  }
+
+  if (distSq < 1.65 * 1.65) {
     if (inter.type === "seal") {
       consumePedestalVisual(inter);
       room.sealBroken = true;
@@ -1519,7 +1541,19 @@ function updateRoomInteractable(deltaTime) {
       updateUI();
       showToast("SANCTUARY HEALED +2 HEARTS", 2200, "#44ee88");
     } else if (inter.type === "forge") {
-      const options = getBlessingOptions(2);
+      // Fixed seeded offerings per Forge room (never re-rolled on leave/revisit)
+      if (!room.forgeOffers) {
+        const forgeRng = createMulberry32(
+          deriveSeed(
+            state.runSeed,
+            "forge",
+            state.currentRoom.x,
+            state.currentRoom.y,
+          ),
+        );
+        room.forgeOffers = getBlessingOptions(2, forgeRng);
+      }
+      const options = room.forgeOffers.filter((b) => !hasBlessing(b.id));
       if (options.length === 0) {
         consumePedestalVisual(inter);
         room.rewardClaimed = true;
@@ -1533,6 +1567,8 @@ function updateRoomInteractable(deltaTime) {
 
       stopDash(false);
       stopAttack();
+      state.bufferedAction = null;
+      state.startCoords = null;
       state.gameState = "choosing";
       sound.playDraftOpen();
 
@@ -1553,9 +1589,10 @@ function updateRoomInteractable(deltaTime) {
           showToast(`BLESSING: ${picked.name}`, 2400, picked.color);
         },
         () => {
+          inter.requireStepAway = true;
           state.gameState = "playing";
           state.lastFrameTime = performance.now() / 1000;
-          state.doorCooldownTimer = 0.8;
+          state.doorCooldownTimer = 0.35;
         },
       );
     } else if (inter.type === "armory") {
@@ -1645,10 +1682,28 @@ function updateChakram(deltaTime) {
 function openArmoryChoice(inter, room) {
   stopDash(false);
   stopAttack();
+  state.bufferedAction = null;
+  state.startCoords = null;
   state.gameState = "choosing";
   sound.playDraftOpen();
 
-  const weaponOptions = getArmoryWeaponOptions(state.equippedWeapon, 2);
+  // Fixed per-Armory weapon stock derived deterministically from the run's Mulberry32 seed
+  if (!room.armoryOffers) {
+    const armoryRng = createMulberry32(
+      deriveSeed(
+        state.runSeed,
+        "armory",
+        state.currentRoom.x,
+        state.currentRoom.y,
+      ),
+    );
+    room.armoryOffers = getArmoryWeaponOptions(
+      state.equippedWeapon,
+      2,
+      armoryRng,
+    );
+  }
+  const weaponOptions = room.armoryOffers;
 
   showChoiceModal(
     "THE ARMORY",
@@ -1660,16 +1715,18 @@ function openArmoryChoice(inter, room) {
       room.rewardClaimed = true;
       state.gameState = "playing";
       state.lastFrameTime = performance.now() / 1000;
-      state.doorCooldownTimer = 0.4;
+      state.doorCooldownTimer = 0.35;
       createImpactFlare(new THREE.Vector3(inter.position.x, 1.4, inter.position.z));
       sound.playDraftSelect();
       updateUI();
       showToast(`EQUIPPED: ${picked.name}`, 2200, picked.color);
     },
     () => {
+      // Dismiss cleanly without re-opening until player steps away and intentionally returns
+      inter.requireStepAway = true;
       state.gameState = "playing";
       state.lastFrameTime = performance.now() / 1000;
-      state.doorCooldownTimer = 0.8;
+      state.doorCooldownTimer = 0.35;
     },
   );
 }
@@ -1970,14 +2027,24 @@ function spawnEnemies(count, room = null) {
   const spawnPoints = corners.slice(0, 2);
   let obelisksInRoom = 0;
 
+  // Room-seeded Mulberry32 PRNG for deterministic enemy mix & placement per room
+  const enemyRng = createMulberry32(
+    deriveSeed(
+      state.runSeed,
+      "enemies",
+      state.currentRoom.x,
+      state.currentRoom.y,
+    ),
+  );
+
   // Depth northward unlocks tougher mixes smoothly
   const progressNorth =
     1 - state.currentRoom.y / Math.max(1, state.mapHeight - 1);
 
   for (let i = 0; i < count; i++) {
     const spawnPoint = spawnPoints[i % spawnPoints.length];
-    const jitterX = (Math.random() - 0.5) * 1.1;
-    const jitterZ = (Math.random() - 0.5) * 1.1;
+    const jitterX = (enemyRng() - 0.5) * 1.1;
+    const jitterZ = (enemyRng() - 0.5) * 1.1;
     const sx = Math.max(
       -CONSTANTS.ARENA_WIDTH / 2 + 1.3,
       Math.min(CONSTANTS.ARENA_WIDTH / 2 - 1.3, spawnPoint.x + jitterX),
@@ -1987,7 +2054,7 @@ function spawnEnemies(count, room = null) {
       Math.min(CONSTANTS.ARENA_DEPTH / 2 - 1.3, spawnPoint.z + jitterZ),
     );
 
-    const roll = Math.random();
+    const roll = enemyRng();
     if (
       roll < 0.22 &&
       obelisksInRoom < 1 &&
@@ -2020,7 +2087,7 @@ function gameOver() {
   updateBossHud(null);
   const stats = document.getElementById("gameOverStats");
   if (stats) {
-    stats.innerHTML = `ROOMS EXPLORED: ${state.map.draftCount + 1}<br>ENEMIES SLAIN: ${state.enemiesKilled}<br>SEALS BROKEN: ${state.sealsBroken}/${state.sealsRequired}`;
+    stats.innerHTML = `SEED: ${formatSeed(state.runSeed)}<br>ROOMS EXPLORED: ${state.map.draftCount + 1}<br>ENEMIES SLAIN: ${state.enemiesKilled}<br>SEALS BROKEN: ${state.sealsBroken}/${state.sealsRequired}`;
   }
   document.getElementById("gameOverOverlay").style.display = "flex";
 }
@@ -2032,7 +2099,7 @@ function victory() {
   sound.playSealBreak(true);
   const stats = document.getElementById("victoryStats");
   if (stats) {
-    stats.innerHTML = `MAP: ${state.mapHeight}×${state.mapWidth}<br>ROOMS DRAFTED: ${state.map.draftCount}<br>ENEMIES SLAIN: ${state.enemiesKilled}<br>WEAPON: ${state.equippedWeapon.toUpperCase()}`;
+    stats.innerHTML = `SEED: ${formatSeed(state.runSeed)}<br>MAP: ${state.mapHeight}×${state.mapWidth}<br>ROOMS DRAFTED: ${state.map.draftCount}<br>ENEMIES SLAIN: ${state.enemiesKilled}<br>WEAPON: ${state.equippedWeapon.toUpperCase()}`;
   }
   document.getElementById("victoryOverlay").style.display = "flex";
 }

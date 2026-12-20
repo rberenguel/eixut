@@ -1,4 +1,4 @@
-const CACHE_NAME = "eixut-cache-v0.5.1-rc";
+const CACHE_NAME = "eixut-cache-v0.5.2-rc";
 const urlsToCache = [
   "./css/style.css",
   "./icon.PNG",
@@ -21,6 +21,7 @@ const urlsToCache = [
   "./js/modules/item.js",
   "./js/modules/particles.js",
   "./js/modules/player.js",
+  "./js/modules/rng.js",
   "./js/modules/roomCatalog.js",
   "./js/modules/state.js",
   "./js/modules/textureGenerator.js",
